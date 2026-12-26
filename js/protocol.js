@@ -23,6 +23,7 @@ import { newMessageId } from "./ids.js";
 export const MessageType = Object.freeze({
   Hello: "hello", // guest -> host: 参加要求 {token, clientId, reconnectToken?}
   Welcome: "welcome", // host -> guest: 参加許可 {snapshot, reconnectToken}
+  AuthConfirm: "auth-confirm", // guest -> host: 再接続トークン受領確認 {reconnectToken}
   Reject: "reject", // host -> guest: 参加拒否 {reason}
   Intent: "intent", // guest -> host: 操作意図 {kind, ...}（ホストが検証して適用）
   IntentReject: "intent-reject", // host -> guest: 操作意図の拒否 {reason, gameId}
@@ -112,6 +113,9 @@ function validatePayload(type, payload) {
       if (!isNonEmptyString(payload.reconnectToken, 64)) return "welcome-reconnect-token";
       return null;
     }
+    case MessageType.AuthConfirm:
+      if (!isNonEmptyString(payload.reconnectToken, 64)) return "auth-confirm-token";
+      return null;
     case MessageType.Reject:
       if (!Object.values(RejectReason).includes(payload.reason)) return "reject-reason";
       return null;

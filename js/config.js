@@ -1,7 +1,7 @@
 // アプリ全体の定数。バージョンはここだけを正とする。
 export const APP_NAME = "ことばデュエット（仮）";
-export const APP_VERSION = "0.1.1-phase0.1";
-export const PROTOCOL_VERSION = 2;
+export const APP_VERSION = "0.1.2-phase0.1.1";
+export const PROTOCOL_VERSION = 3;
 
 // PeerJS Cloud 上で他アプリと衝突しないための名前空間。
 // Room ID そのものは公開情報であり、秘密は Room Token 側に持つ。
@@ -14,3 +14,8 @@ export const HOST_REGISTER_TIMEOUT_MS = 15000;
 export const WELCOME_TIMEOUT_MS = 10000;
 export const MAX_CHAT_LENGTH = 500;
 export const MAX_LOG_ENTRIES = 100;
+
+// 仮認証（再接続トークン受領確認前）の有効期限。
+// 初回 Welcome が届かなかったゲストが、期限内に再参加して
+// トークンの再発行を受けられる。
+export const PENDING_AUTH_TTL_MS = 120000;

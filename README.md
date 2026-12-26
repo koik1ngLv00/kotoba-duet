@@ -16,7 +16,7 @@
 - GitHub Pages による静的ホスティング（専用サーバー不要、月額維持費0円が目標）
 - ホスト権威型の状態管理 + スナップショットによる状態復旧
 
-## 現在のフェーズ: Phase 0.1（通信プロトタイプ、レビュー修正済み）
+## 現在のフェーズ: Phase 0.1.1（通信プロトタイプ、再レビュー修正済み）
 
 ゲーム本体はまだ実装していない。確認できるのは以下:
 
@@ -68,11 +68,13 @@ npm run serve   # python3 -m http.server 8000
 
 ## GitHub Pages へ公開する
 
-1. GitHub にリポジトリを作成し、このフォルダの中身を push する
-2. リポジトリの Settings → Pages → Branch を `main` / `(root)` に設定する
-3. 数分後 `https://<ユーザー名>.github.io/<リポジトリ名>/` で開ける
+詳細は DEPLOY.md を参照。要点は以下。
 
-ビルド工程はないので、push したファイルがそのまま公開される。
+1. GitHub にリポジトリを作成し、このフォルダの中身を push する
+2. リポジトリの Settings → Pages → Source を **GitHub Actions** にする
+3. push のたびにワークフロー（.github/workflows/pages.yml）が
+   自動テストを実行し、公開用ファイルだけをデプロイする
+4. 数分後 `https://<ユーザー名>.github.io/<リポジトリ名>/` で開ける
 
 ## 異なるネットワーク間での接続確認手順（Phase 0 の完了条件）
 
@@ -96,7 +98,7 @@ npm test
 
 プロトコル・状態管理・ID生成の単体テストに加え、偽の通信ネットワークを使った
 セッション層の結合テスト（参加、Token拒否、3人目拒否、自動再接続、リマッチ）と、
-ChatGPT レビュー指摘への回帰テスト（tests/regression.test.js）を含む。現在35件。
+ChatGPT レビュー指摘への回帰テスト（tests/regression.test.js）を含む。現在42件。
 
 単一HTML版は `npm run build:test` で `dist/kotoba-duet-test.html` に生成できる。
 正本はモジュール分割されたソースであり、単一HTMLは配布用バンドル。

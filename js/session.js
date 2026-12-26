@@ -6,6 +6,7 @@ import {
   HANDSHAKE_TIMEOUT_MS,
   HEARTBEAT_INTERVAL_MS,
   HOST_REGISTER_TIMEOUT_MS,
+  PENDING_AUTH_TTL_MS,
   STALE_AFTER_MS,
   WELCOME_TIMEOUT_MS,
 } from "./config.js";
@@ -78,6 +79,7 @@ export class Session {
       handshakeMs: timeouts.handshakeMs ?? HANDSHAKE_TIMEOUT_MS,
       welcomeMs: timeouts.welcomeMs ?? WELCOME_TIMEOUT_MS,
       hostRegisterMs: timeouts.hostRegisterMs ?? HOST_REGISTER_TIMEOUT_MS,
+      pendingAuthMs: timeouts.pendingAuthMs ?? PENDING_AUTH_TTL_MS,
     };
     // 非同期処理の競合防止: 退出・再接続・新規開始のたびに世代を進め、
     // 古い世代の非同期完了は結果を捨てる。
@@ -110,7 +112,9 @@ export class Session {
     // ホスト専用
     this.hostState = null;
     this.guestClientId = null;
-    this.guestReconnectToken = null; // ゲストへ発行した再接続トークン
+    this.guestReconnectToken = null; // 確認済みの再接続トークン
+    this.pendingReconnectTokens = []; // 仮認証: 受領確認前のトークン群
+    this.pendingAuthExpiresAt = null;
     this.pendingGuestConns = new Set();
     // ゲスト専用
     this.reconnectToken = null; // ホストから受け取った再接続トークン
@@ -140,6 +144,10 @@ export class Session {
       this.token = saved.token;
       this.guestClientId = saved.guestClientId || null;
       this.guestReconnectToken = saved.guestReconnectToken || null;
+      this.pendingReconnectTokens = Array.isArray(saved.pendingReconnectTokens)
+        ? saved.pendingReconnectTokens
+        : [];
+      this.pendingAuthExpiresAt = saved.pendingAuthExpiresAt || null;
       this.hostState = HostState.restoreForHost(saved.state);
       this.log("保存された部屋を復旧します: " + this.roomId);
     } else {
@@ -151,17 +159,32 @@ export class Session {
     this.phase = "host-registering";
     this.emit();
 
-    this.transport = this.transportFactory({
-      onStatus: (s) => this.log("通信状態: " + s),
-      onGuestConnection: (conn) => this.#handleGuestConnection(conn),
-      onError: (err) => this.log("通信エラー: " + describeTransportError(err), "error"),
+    // 非同期処理ごとに対象 transport を保持する。古い世代の完了処理が
+    // 現在有効な transport（新しい部屋など）を閉じないため。
+    const transport = this.transportFactory({
+      onStatus: (s) => {
+        if (this.transport === transport) this.log("通信状態: " + s);
+      },
+      onGuestConnection: (conn) => {
+        if (this.transport === transport && generation === this.generation) {
+          this.#handleGuestConnection(conn);
+        } else {
+          conn.close();
+        }
+      },
+      onError: (err) => {
+        if (this.transport === transport) {
+          this.log("通信エラー: " + describeTransportError(err), "error");
+        }
+      },
     });
+    this.transport = transport;
 
     // 再読み込み直後は旧登録が残っている場合があるため数回リトライする
     let lastErr = null;
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
-        await this.transport.host(this.roomId, this.timeouts.hostRegisterMs);
+        await transport.host(this.roomId, this.timeouts.hostRegisterMs);
         lastErr = null;
         break;
       } catch (err) {
@@ -173,8 +196,9 @@ export class Session {
       }
     }
     if (generation !== this.generation) {
-      // 登録待ちの間に退出していた。登録済みの部屋を残さない。
-      this.transport?.close();
+      // 登録待ちの間に退出・再開始していた。自分の transport だけを閉じ、
+      // 現在有効な transport（新しい部屋）には触れない。
+      transport.close();
       return;
     }
     if (lastErr) {
@@ -248,6 +272,10 @@ export class Session {
     }
     this.guestClientId = null;
     this.guestReconnectToken = null;
+    this.pendingReconnectTokens = [];
+    this.pendingAuthExpiresAt = null;
+    // 別プレイヤーへの交代: ゲーム状態・チャット履歴・秘密情報（Seed）を初期化する
+    this.snapshot = this.hostState.newGame();
     // Room Token を更新し、古い招待リンクを無効化する
     this.token = newRoomToken();
     this.phase = "host-waiting";
@@ -277,6 +305,8 @@ export class Session {
     this.hostState = null;
     this.guestClientId = null;
     this.guestReconnectToken = null;
+    this.pendingReconnectTokens = [];
+    this.pendingAuthExpiresAt = null;
     this.reconnectToken = null;
     this.rttMs = null;
     this.phase = "closed";
@@ -342,6 +372,8 @@ export class Session {
     this.hostState = null;
     this.guestClientId = null;
     this.guestReconnectToken = null;
+    this.pendingReconnectTokens = [];
+    this.pendingAuthExpiresAt = null;
     this.reconnectToken = null;
     return this.generation;
   }
@@ -421,7 +453,7 @@ export class Session {
         authenticated = true;
         clearTimeout(timer);
         this.pendingGuestConns.delete(conn);
-        this.#acceptGuest(conn, msg.payload.clientId);
+        this.#acceptGuest(conn, msg.payload.clientId, msg.payload.reconnectToken || null);
         return;
       }
       this.#handleGuestMessage(conn, msg);
@@ -447,17 +479,25 @@ export class Session {
     if (typeof clientId !== "string" || !clientId) return RejectReason.InvalidClientId;
     // 3人目防止: ゲスト枠が埋まっていて、別クライアントなら拒否。
     if (this.guestClientId && this.guestClientId !== clientId) return RejectReason.RoomFull;
-    // 再接続は Client ID だけでは許可しない。初回認証時に発行した
-    // 再接続トークンの一致を必須とし、なりすましを防ぐ。
-    if (this.guestClientId === clientId && this.guestReconnectToken) {
-      if (msg.payload.reconnectToken !== this.guestReconnectToken) {
-        return RejectReason.ReconnectTokenMismatch;
+    if (this.guestClientId === clientId) {
+      if (this.guestReconnectToken) {
+        // 確認済みトークンがある場合は一致を必須とし、なりすましを防ぐ
+        if (msg.payload.reconnectToken !== this.guestReconnectToken) {
+          return RejectReason.ReconnectTokenMismatch;
+        }
+      } else if (this.pendingReconnectTokens.length > 0) {
+        // 仮認証中: 初回 Welcome が届かずトークン未取得のゲストが
+        // 期限内に再参加した場合は、再発行して復旧を許可する。
+        // 期限切れの場合はホストによるゲスト枠リセットが必要。
+        if (Date.now() > (this.pendingAuthExpiresAt || 0)) {
+          return RejectReason.ReconnectTokenMismatch;
+        }
       }
     }
     return null;
   }
 
-  #acceptGuest(conn, clientId) {
+  #acceptGuest(conn, clientId, presentedToken = null) {
     const isReconnect = this.guestClientId === clientId;
     if (this.conn && this.conn !== conn) {
       const old = this.conn;
@@ -467,8 +507,27 @@ export class Session {
       this.conn = conn;
     }
     this.guestClientId = clientId;
-    if (!this.guestReconnectToken) {
-      this.guestReconnectToken = newReconnectToken();
+    // 仮認証の状態遷移:
+    // - 確認済みトークンあり: それをそのまま使う
+    // - 提示トークンが仮認証中トークンと一致: 受領が証明されたので確認済みに昇格
+    // - それ以外（初回、または Welcome 喪失で未取得）: 新しい仮認証トークンを発行
+    //   旧仮トークンも期限内は有効なまま残し、行き違いでも復旧できるようにする
+    let tokenToSend;
+    if (this.guestReconnectToken) {
+      tokenToSend = this.guestReconnectToken;
+    } else if (presentedToken && this.pendingReconnectTokens.includes(presentedToken)) {
+      this.guestReconnectToken = presentedToken;
+      this.pendingReconnectTokens = [];
+      this.pendingAuthExpiresAt = null;
+      tokenToSend = presentedToken;
+      this.log("再接続トークンの受領を確認しました（仮認証→確認済み）");
+    } else {
+      tokenToSend = newReconnectToken();
+      if (this.pendingReconnectTokens.length === 0) {
+        this.pendingAuthExpiresAt = Date.now() + this.timeouts.pendingAuthMs;
+      }
+      this.pendingReconnectTokens.push(tokenToSend);
+      if (this.pendingReconnectTokens.length > 5) this.pendingReconnectTokens.shift();
     }
     this.phase = "host-connected";
     this.lastSeenAt = Date.now();
@@ -476,7 +535,7 @@ export class Session {
     this.#send(
       conn,
       MessageType.Welcome,
-      { snapshot: this.snapshot, reconnectToken: this.guestReconnectToken },
+      { snapshot: this.snapshot, reconnectToken: tokenToSend },
       this.snapshot.revision
     );
     this.#saveHostSession();
@@ -493,6 +552,21 @@ export class Session {
     }
     if (!this.#acceptIncoming(msg)) return;
     switch (msg.type) {
+      case MessageType.AuthConfirm: {
+        const token = msg.payload.reconnectToken;
+        if (this.guestReconnectToken && token === this.guestReconnectToken) {
+          // 既に確認済み
+        } else if (this.pendingReconnectTokens.includes(token)) {
+          this.guestReconnectToken = token;
+          this.pendingReconnectTokens = [];
+          this.pendingAuthExpiresAt = null;
+          this.#saveHostSession();
+          this.log("再接続トークンの受領を確認しました（仮認証→確認済み）");
+        } else {
+          this.log("不明な再接続トークンの受領確認を破棄", "error");
+        }
+        break;
+      }
       case MessageType.Intent: {
         // リマッチ前の古い Game ID への操作は新しいゲームへ適用しない
         if (msg.gameId !== this.hostState.gameId) {
@@ -529,9 +603,13 @@ export class Session {
         this.emit();
         break;
       case MessageType.Bye:
-        this.log("ゲストが退出しました。ゲスト枠を空けます");
+        this.log("ゲストが退出しました。ゲスト枠を空け、ゲーム状態を初期化します");
         this.guestClientId = null;
         this.guestReconnectToken = null;
+        this.pendingReconnectTokens = [];
+        this.pendingAuthExpiresAt = null;
+        // 次のゲストは別プレイヤーとして扱い、履歴・状態を引き継がない
+        this.snapshot = this.hostState.newGame();
         this.#saveHostSession();
         conn.close();
         break;
@@ -556,6 +634,8 @@ export class Session {
         token: this.token,
         guestClientId: this.guestClientId,
         guestReconnectToken: this.guestReconnectToken,
+        pendingReconnectTokens: this.pendingReconnectTokens,
+        pendingAuthExpiresAt: this.pendingAuthExpiresAt,
         state: this.hostState.serializeForHost(),
       })
     );
@@ -568,14 +648,21 @@ export class Session {
     this.emit();
 
     this.transport?.close();
-    this.transport = this.transportFactory({
-      onStatus: (s) => this.log("通信状態: " + s),
-      onError: (err) => this.log("通信エラー: " + describeTransportError(err), "error"),
+    const transport = this.transportFactory({
+      onStatus: (s) => {
+        if (this.transport === transport) this.log("通信状態: " + s);
+      },
+      onError: (err) => {
+        if (this.transport === transport) {
+          this.log("通信エラー: " + describeTransportError(err), "error");
+        }
+      },
     });
+    this.transport = transport;
 
     let conn;
     try {
-      conn = await this.transport.join(this.roomId);
+      conn = await transport.join(this.roomId);
     } catch (err) {
       if (generation !== this.generation) return; // 退出・再開始済み
       this.log("接続失敗: " + describeTransportError(err), "error");
@@ -583,8 +670,10 @@ export class Session {
       return;
     }
     if (generation !== this.generation) {
-      // 接続待ちの間に退出していた。確立した接続を残さない。
+      // 接続待ちの間に退出・再開始していた。自分の接続と transport だけを
+      // 閉じ、現在有効な transport には触れない。
       conn.close();
+      transport.close();
       return;
     }
 
@@ -646,6 +735,10 @@ export class Session {
         // 再接続トークンを受け取り、次回以降の再接続に使う
         this.reconnectToken = msg.payload.reconnectToken;
         this.#saveGuestSession();
+        // トークン受領をホストへ確認し、仮認証を確認済みに昇格させる
+        this.#send(conn, MessageType.AuthConfirm, {
+          reconnectToken: this.reconnectToken,
+        });
         this.phase = "guest-connected";
         this.reconnectAttempt = 0;
         this.#startHeartbeat();

@@ -22,8 +22,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: テストを実行する
         run: npm test
+      - name: 配布用HTMLを再生成する
+        run: npm run build:test
       - name: 公開用ファイルだけを集める
         run: |
           mkdir -p _site

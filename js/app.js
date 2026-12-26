@@ -63,6 +63,10 @@ function render(view) {
   $("metaSeed").textContent = view.snapshot?.seedFingerprint || "-";
   $("metaRevision").textContent = view.snapshot ? String(view.snapshot.revision) : "-";
   $("metaRtt").textContent = view.rttMs != null ? view.rttMs + " ms" : "-";
+  $("metaAuth").textContent =
+    { none: "未認証", "pending-confirmation": "受領確認中", confirmed: "確定" }[
+      view.authState
+    ] || "-";
   $("counterValue").textContent = view.snapshot ? String(view.snapshot.counter) : "0";
 
   // 招待リンクはホストだけに表示する

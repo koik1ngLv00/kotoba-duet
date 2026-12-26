@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ことばデュエット（仮） Phase 0.1 通信プロトタイプ</title>
+<title>ことばデュエット（仮） Phase 0.1.2 通信プロトタイプ</title>
 <style>
 * { box-sizing: border-box; }
 body {
@@ -139,6 +139,7 @@ label { font-size: 14px; color: #b8c6d2; }
       <div><dt>Seed 指紋</dt><dd id="metaSeed">-</dd></div>
       <div><dt>Revision</dt><dd id="metaRevision">-</dd></div>
       <div><dt>往復遅延</dt><dd id="metaRtt">-</dd></div>
+      <div><dt>認証状態</dt><dd id="metaAuth">-</dd></div>
     </dl>
 
     <div id="inviteArea" class="hidden">
@@ -183,8 +184,8 @@ label { font-size: 14px; color: #b8c6d2; }
 // ===== js/config.js =====
 // アプリ全体の定数。バージョンはここだけを正とする。
 const APP_NAME = "ことばデュエット（仮）";
-const APP_VERSION = "0.1.2-phase0.1.1";
-const PROTOCOL_VERSION = 3;
+const APP_VERSION = "0.1.3-phase0.1.2";
+const PROTOCOL_VERSION = 4;
 
 // PeerJS Cloud 上で他アプリと衝突しないための名前空間。
 // Room ID そのものは公開情報であり、秘密は Room Token 側に持つ。
@@ -202,6 +203,9 @@ const MAX_LOG_ENTRIES = 100;
 // 初回 Welcome が届かなかったゲストが、期限内に再参加して
 // トークンの再発行を受けられる。
 const PENDING_AUTH_TTL_MS = 120000;
+
+// ゲストが認証確定応答を受け取るまで、受領確認を再送する間隔。
+const AUTH_CONFIRM_RESEND_MS = 3000;
 
 // ===== js/ids.js =====
 // ID 生成。Room ID / Room Token / Game Seed / Game ID / Client ID は
@@ -302,6 +306,7 @@ const MessageType = Object.freeze({
   Hello: "hello", // guest -> host: 参加要求 {token, clientId, reconnectToken?}
   Welcome: "welcome", // host -> guest: 参加許可 {snapshot, reconnectToken}
   AuthConfirm: "auth-confirm", // guest -> host: 再接続トークン受領確認 {reconnectToken}
+  AuthFinalized: "auth-finalized", // host -> guest: 認証確定応答 {}
   Reject: "reject", // host -> guest: 参加拒否 {reason}
   Intent: "intent", // guest -> host: 操作意図 {kind, ...}（ホストが検証して適用）
   IntentReject: "intent-reject", // host -> guest: 操作意図の拒否 {reason, gameId}
@@ -418,6 +423,7 @@ function validatePayload(type, payload) {
     case MessageType.Pong:
       if (typeof payload.t0 !== "number" || !Number.isFinite(payload.t0)) return "ping-t0";
       return null;
+    case MessageType.AuthFinalized:
     case MessageType.Bye:
       return null;
     default:
@@ -868,6 +874,7 @@ class Session {
       welcomeMs: timeouts.welcomeMs ?? WELCOME_TIMEOUT_MS,
       hostRegisterMs: timeouts.hostRegisterMs ?? HOST_REGISTER_TIMEOUT_MS,
       pendingAuthMs: timeouts.pendingAuthMs ?? PENDING_AUTH_TTL_MS,
+      authConfirmResendMs: timeouts.authConfirmResendMs ?? AUTH_CONFIRM_RESEND_MS,
     };
     // 非同期処理の競合防止: 退出・再接続・新規開始のたびに世代を進め、
     // 古い世代の非同期完了は結果を捨てる。
@@ -906,6 +913,9 @@ class Session {
     this.pendingGuestConns = new Set();
     // ゲスト専用
     this.reconnectToken = null; // ホストから受け取った再接続トークン
+    // 認証状態: none（未認証）/ pending-confirmation（受領確認中）/ confirmed（確定）
+    this.authState = "none";
+    this.authConfirmTimer = null;
     this.welcomeTimer = null;
   }
 
@@ -1096,6 +1106,7 @@ class Session {
     this.pendingReconnectTokens = [];
     this.pendingAuthExpiresAt = null;
     this.reconnectToken = null;
+    this.authState = "none";
     this.rttMs = null;
     this.phase = "closed";
     this.log("退出しました");
@@ -1131,6 +1142,14 @@ class Session {
       lastSeenAt: this.lastSeenAt,
       reconnectAttempt: this.reconnectAttempt,
       errorMessage: this.errorMessage,
+      authState:
+        this.role === "host"
+          ? this.guestReconnectToken
+            ? "confirmed"
+            : this.pendingReconnectTokens.length > 0
+              ? "pending-confirmation"
+              : "none"
+          : this.authState,
     };
   }
 
@@ -1163,6 +1182,7 @@ class Session {
     this.pendingReconnectTokens = [];
     this.pendingAuthExpiresAt = null;
     this.reconnectToken = null;
+    this.authState = "none";
     return this.generation;
   }
 
@@ -1339,17 +1359,26 @@ class Session {
       return;
     }
     if (!this.#acceptIncoming(msg)) return;
+    // 仮認証中でも、接続が生きて活動している間は期限を延長する。
+    // 受領確認が届かないままプレイを続け、期限経過後の切断で
+    // 再接続できなくなる事象を防ぐ（切断後は最後の活動から期限が数えられる）。
+    if (this.pendingReconnectTokens.length > 0) {
+      this.pendingAuthExpiresAt = Date.now() + this.timeouts.pendingAuthMs;
+    }
     switch (msg.type) {
       case MessageType.AuthConfirm: {
         const token = msg.payload.reconnectToken;
         if (this.guestReconnectToken && token === this.guestReconnectToken) {
-          // 既に確認済み
+          // 既に確認済み。確定応答を再送する（冪等）。
+          this.#send(conn, MessageType.AuthFinalized, {});
         } else if (this.pendingReconnectTokens.includes(token)) {
           this.guestReconnectToken = token;
           this.pendingReconnectTokens = [];
           this.pendingAuthExpiresAt = null;
           this.#saveHostSession();
           this.log("再接続トークンの受領を確認しました（仮認証→確認済み）");
+          this.#send(conn, MessageType.AuthFinalized, {});
+          this.emit();
         } else {
           this.log("不明な再接続トークンの受領確認を破棄", "error");
         }
@@ -1472,6 +1501,7 @@ class Session {
       this.conn = null;
       this.#stopHeartbeat();
       this.#clearWelcomeTimer();
+      this.#clearAuthConfirmTimer();
       if (this.intentionalLeave || this.rejected) return;
       if (generation !== this.generation) return;
       this.log("ホストとの接続が切れました (" + reason + ")");
@@ -1493,6 +1523,17 @@ class Session {
       this.log("ホストからの応答がありません。再接続を試みます", "error");
       conn.close(); // onClose 経由で再接続へ
     }, this.timeouts.welcomeMs);
+  }
+
+  #sendAuthConfirm(conn) {
+    this.#send(conn, MessageType.AuthConfirm, {
+      reconnectToken: this.reconnectToken,
+    });
+  }
+
+  #clearAuthConfirmTimer() {
+    if (this.authConfirmTimer) clearInterval(this.authConfirmTimer);
+    this.authConfirmTimer = null;
   }
 
   #clearWelcomeTimer() {
@@ -1523,10 +1564,16 @@ class Session {
         // 再接続トークンを受け取り、次回以降の再接続に使う
         this.reconnectToken = msg.payload.reconnectToken;
         this.#saveGuestSession();
-        // トークン受領をホストへ確認し、仮認証を確認済みに昇格させる
-        this.#send(conn, MessageType.AuthConfirm, {
-          reconnectToken: this.reconnectToken,
-        });
+        // トークン受領をホストへ確認し、認証確定応答が来るまで再送する。
+        // 確定応答を受け取るまでは「受領確認中」状態として扱う。
+        this.authState = "pending-confirmation";
+        this.#sendAuthConfirm(conn);
+        this.#clearAuthConfirmTimer();
+        this.authConfirmTimer = setInterval(() => {
+          if (this.conn === conn && this.authState === "pending-confirmation") {
+            this.#sendAuthConfirm(conn);
+          }
+        }, this.timeouts.authConfirmResendMs);
         this.phase = "guest-connected";
         this.reconnectAttempt = 0;
         this.#startHeartbeat();
@@ -1550,6 +1597,12 @@ class Session {
         this.emit();
         break;
       }
+      case MessageType.AuthFinalized:
+        this.authState = "confirmed";
+        this.#clearAuthConfirmTimer();
+        this.log("認証が確定しました");
+        this.emit();
+        break;
       case MessageType.IntentReject:
         this.log(
           msg.payload.reason === IntentRejectReason.StaleGame
@@ -1652,6 +1705,7 @@ class Session {
   #stopTimers() {
     this.#stopHeartbeat();
     this.#clearWelcomeTimer();
+    this.#clearAuthConfirmTimer();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
   }
@@ -1722,6 +1776,10 @@ function render(view) {
   $("metaSeed").textContent = view.snapshot?.seedFingerprint || "-";
   $("metaRevision").textContent = view.snapshot ? String(view.snapshot.revision) : "-";
   $("metaRtt").textContent = view.rttMs != null ? view.rttMs + " ms" : "-";
+  $("metaAuth").textContent =
+    { none: "未認証", "pending-confirmation": "受領確認中", confirmed: "確定" }[
+      view.authState
+    ] || "-";
   $("counterValue").textContent = view.snapshot ? String(view.snapshot.counter) : "0";
 
   // 招待リンクはホストだけに表示する

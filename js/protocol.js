@@ -24,6 +24,7 @@ export const MessageType = Object.freeze({
   Hello: "hello", // guest -> host: 参加要求 {token, clientId, reconnectToken?}
   Welcome: "welcome", // host -> guest: 参加許可 {snapshot, reconnectToken}
   AuthConfirm: "auth-confirm", // guest -> host: 再接続トークン受領確認 {reconnectToken}
+  AuthFinalized: "auth-finalized", // host -> guest: 認証確定応答 {}
   Reject: "reject", // host -> guest: 参加拒否 {reason}
   Intent: "intent", // guest -> host: 操作意図 {kind, ...}（ホストが検証して適用）
   IntentReject: "intent-reject", // host -> guest: 操作意図の拒否 {reason, gameId}
@@ -140,6 +141,7 @@ function validatePayload(type, payload) {
     case MessageType.Pong:
       if (typeof payload.t0 !== "number" || !Number.isFinite(payload.t0)) return "ping-t0";
       return null;
+    case MessageType.AuthFinalized:
     case MessageType.Bye:
       return null;
     default:

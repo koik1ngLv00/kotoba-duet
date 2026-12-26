@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ことばデュエット（仮）遊べる試作版</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;background:#101820;color:#eef3f7}
+  .wrap{max-width:880px;margin:0 auto;padding:16px}
+  h1{font-size:22px;margin:8px 0 4px}
+  .sub{color:#b8c6d2;font-size:14px;line-height:1.6}
+  .panel{background:#1b2733;border:1px solid #2c3d4d;border-radius:14px;padding:14px;margin:14px 0}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  button{background:#2e9e62;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-size:15px;cursor:pointer}
+  button.secondary{background:#33475c}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input,select{background:#0d151d;color:#fff;border:1px solid #3a4f63;border-radius:10px;padding:10px;font-size:16px}
+  .code{font-size:28px;letter-spacing:.18em;font-weight:800}
+  .status{font-size:16px;line-height:1.7}
+  .board{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:14px 0}
+  .tile{position:relative;min-height:76px;border:0;border-radius:12px;background:#f4ead5;color:#1c2733;font-size:17px;font-weight:700;padding:22px 4px 10px;cursor:pointer;word-break:keep-all}
+  .tile small{position:absolute;top:6px;left:8px;font-size:11px;font-weight:800}
+  .tile .key{position:absolute;top:6px;right:8px;width:14px;height:14px;border-radius:50%;border:2px solid rgba(0,0,0,.25)}
+  .key.green{background:#2e9e62}.key.beige{background:#d8c49a}.key.black{background:#111}
+  .tile.revealed-green{background:#2e9e62;color:#fff}
+  .tile.revealed-beige{background:#b7a67f;color:#2a2417}
+  .tile.revealed-black{background:#111;color:#fff}
+  .tile:disabled{cursor:default;opacity:1}
+  .legend{font-size:13px;color:#b8c6d2;line-height:1.8}
+  .log{max-height:180px;overflow:auto;font-size:14px;line-height:1.7;color:#d7e2ec}
+  .hidden{display:none}
+  @media(max-width:560px){.tile{min-height:64px;font-size:14px;padding-top:20px}.board{gap:5px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ことばデュエット（仮）遊べる試作版</h1>
+  <div class="sub">2人協力・自前サーバーなし（WebRTC / PeerJS Cloudは接続の仲介のみ）。まず「1台でテスト」で盤面だけ触れます。オンラインは、ホストが部屋コードを作り、相手がこのページを開いてコードを入力します。</div>
+
+  <div class="panel" id="lobby">
+    <div class="row">
+      <button id="soloBtn">1台でテスト（両面を切り替え）</button>
+      <button id="hostBtn" class="secondary">オンライン：部屋を作る</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <input id="joinCode" placeholder="部屋コード（例 AB3K9Q）" maxlength="6" style="text-transform:uppercase">
+      <button id="joinBtn" class="secondary">オンライン：参加する</button>
+    </div>
+    <div id="lobbyMsg" class="status" style="margin-top:10px"></div>
+  </div>
+
+  <div class="panel hidden" id="gamePanel">
+    <div class="status" id="status"></div>
+    <div class="legend">カード右上の丸＝<b>あなたの面</b>のキー（緑=味方 / ベージュ=中立 / 黒=暗殺者）。回答の判定は「ヒントを出した人の面」で行います。緑15枚すべてで勝利、黒を引くと即敗北。9ターン以内に終わらなければ、ヒントなしで残りを当てるサドンデスです。</div>
+    <div class="board" id="board"></div>
+
+    <div id="clueArea" class="row">
+      <input id="clueWord" placeholder="ヒント（1語）">
+      <select id="clueNum">
+        <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option>
+      </select>
+      <button id="clueBtn">ヒントを出す</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="passBtn" class="secondary">回答を終える（パス）</button>
+      <button id="switchBtn" class="secondary hidden">テスト：操作する面を切り替え</button>
+      <button id="newBtn" class="secondary">新しい盤面</button>
+    </div>
+    <h3>記録</h3>
+    <div class="log" id="log"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<script>
+"use strict";
+// オリジナルの単語リスト（公式カードの転載ではない）
+const WORDS = `りんご,みかん,バナナ,ぶどう,いちご,すいか,もも,なし,さくら,まつ,たけ,うめ,かえで,いちょう,ひまわり,ばら,ゆり,あじさい,たんぽぽ,きのこ,
+いぬ,ねこ,うま,うし,ぶた,ひつじ,やぎ,うさぎ,くま,しか,いのしし,きつね,たぬき,さる,ぞう,きりん,らいおん,とら,ぱんだ,こあら,
+とり,からす,すずめ,はと,ふくろう,ペンギン,あひる,にわとり,さかな,くじら,いるか,さめ,たこ,いか,かに,えび,かい,かめ,へび,かえる,
+うみ,かわ,やま,もり,しま,さばく,こおり,ゆき,あめ,くも,かぜ,たいよう,つき,ほし,そら,にじ,かみなり,あらし,なみ,すな,
+いえ,まち,むら,はし,みち,えき,くうこう,みなと,がっこう,びょういん,ぎんこう,ゆうびんきょく,としょかん,こうえん,いちば,みせ,ホテル,じんじゃ,てら,しろ,
+くるま,でんしゃ,バス,ひこうき,ふね,じてんしゃ,バイク,ロケット,ヘリコプター,トラック,タクシー,きゅうきゅうしゃ,しょうぼうしゃ,パトカー,きかんしゃ,ヨット,カヌー,そり,エレベーター,エスカレーター,
+パン,ごはん,めん,すし,カレー,ピザ,ハンバーガー,サラダ,スープ,ケーキ,アイス,チョコレート,クッキー,たまご,ぎゅうにゅう,チーズ,バター,さとう,しお,しょうゆ,
+おちゃ,コーヒー,ジュース,ビール,ワイン,みず,ソーダ,はちみつ,ジャム,ヨーグルト,とうふ,なっとう,みそ,わさび,こしょう,にんにく,しょうが,たまねぎ,じゃがいも,にんじん,
+ほん,しんぶん,てがみ,しゃしん,えいが,おんがく,うた,ピアノ,ギター,バイオリン,ドラム,ラジオ,テレビ,カメラ,でんわ,パソコン,とけい,めがね,かぎ,かばん,
+ぼうし,くつ,くつした,シャツ,ズボン,スカート,コート,てぶくろ,マフラー,かさ,タオル,はぶらし,せっけん,シャンプー,かがみ,くし,はさみ,ナイフ,フォーク,スプーン,
+いす,つくえ,ベッド,ソファ,たな,ドア,まど,かべ,ゆか,てんじょう,かいだん,にわ,へや,キッチン,おふろ,トイレ,でんき,エアコン,れいぞうこ,せんたくき,
+いしゃ,かんごし,せんせい,けいさつかん,しょうぼうし,コック,のうか,ぎょし,かしゅ,はいゆう,さっか,がか,スポーツせんしゅ,うんてんしゅ,パイロット,せんちょう,おうさま,おひめさま,にんじゃ,さむらい,
+サッカー,やきゅう,テニス,ゴルフ,すいえい,マラソン,スキー,スケート,サーフィン,つり,キャンプ,ハイキング,ヨガ,ダンス,ボクシング,じゅうどう,けんどう,すもう,アーチェリー,ボウリング,
+あか,あお,みどり,きいろ,くろ,オレンジ,ピンク,むらさき,ちゃいろ,はいいろ,きん,ぎん,どう,てつ,ダイヤモンド,ルビー,サファイア,エメラルド,パール,クリスタル,
+はる,なつ,あき,ふゆ,あさ,ひる,よる,ゆうがた,きのう,きょう,あした,しゅうまつ,たんじょうび,クリスマス,おしょうがつ,まつり,はなび,プレゼント,パーティー,りょこう`.split(",").map(s=>s.trim()).filter(Boolean);
+
+function hashSeed(str){let h=2166136261;for(const c of String(str)){h^=c.codePointAt(0);h=Math.imul(h,16777619)}return h>>>0}
+function rng(seed){let a=seed>>>0;return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function shuffled(arr,rand){const a=[...arr];for(let i=a.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+
+function makeGame(seedText){
+  const rand=rng(hashSeed(seedText));
+  const words=shuffled(WORDS,rand).slice(0,25);
+  // 面A×面B の内訳: 緑緑3 / 緑ベージュ5 / 緑黒1 / ベージュ緑5 / ベージュベージュ7 / ベージュ黒1 / 黒緑1 / 黒ベージュ1 / 黒黒1
+  const pairs=[["green","green"],["green","green"],["green","green"],
+    ...Array(5).fill(["green","beige"]),["green","black"],
+    ...Array(5).fill(["beige","green"]),...Array(7).fill(["beige","beige"]),["beige","black"],
+    ["black","green"],["black","beige"],["black","black"]];
+  const shuffledPairs=shuffled(pairs,rand);
+  return {
+    seed:String(seedText), words,
+    keyA:shuffledPairs.map(p=>p[0]), keyB:shuffledPairs.map(p=>p[1]),
+    revealed:Array(25).fill(null), // null | green | beige | black（判定した面の色）
+    clueBy:0, phase:"clue", clue:null, turnsLeft:9, found:0,
+    winner:null, log:["新しい盤面です。プレイヤーAがヒントを出してください。"]
+  };
+}
+
+let mode=null;        // solo | host | guest
+let mySide=0;         // 0=A, 1=B（soloでは切り替え可能）
+let state=null;
+let peer=null, conn=null;
+
+const $=id=>document.getElementById(id);
+const sideName=s=>s===0?"A":"B";
+const keyOf=(st,s)=>s===0?st.keyA:st.keyB;
+
+function applyAction(st, actor, action){
+  if(!st || st.winner) return st;
+  if(action.type==="clue"){
+    if(st.phase!=="clue" || actor!==st.clueBy) return st;
+    const word=String(action.word||"").trim();
+    if(!word) return st;
+    st.clue={word,num:Number(action.num)||1,by:actor};
+    st.phase="guess";
+    st.log.unshift(`プレイヤー${sideName(actor)}のヒント：「${word}」 ${st.clue.num}`);
+  }
+  if(action.type==="guess"){
+    const i=action.index;
+    if(st.revealed[i]) return st;
+    if(st.phase==="guess"){
+      if(actor===st.clueBy) return st; // ヒント役は回答しない
+      const color=keyOf(st,st.clueBy)[i];
+      st.revealed[i]=color;
+      if(color==="green"){
+        st.found++;
+        st.log.unshift(`「${st.words[i]}」は味方でした（${st.found}/15）。続けて回答できます。`);
+        if(st.found>=15){st.winner="win";st.log.unshift("15枚すべて発見。勝利です！");}
+      }else if(color==="black"){
+        st.winner="lose";
+        st.log.unshift(`「${st.words[i]}」は暗殺者でした。敗北です。`);
+      }else{
+        st.log.unshift(`「${st.words[i]}」は中立でした。ターン終了です。`);
+        endTurn(st);
+      }
+    }else if(st.phase==="sudden"){
+      // サドンデス: どちらの面でも緑のカードだけが正解。黒はもちろん、中立でも敗北（試作ルール）
+      const isGreen = st.keyA[i]==="green" || st.keyB[i]==="green";
+      const isBlack = st.keyA[i]==="black" && st.keyB[i]==="black";
+      st.revealed[i]=isGreen?"green":(isBlack?"black":"beige");
+      if(isGreen){
+        st.found++;
+        st.log.unshift(`サドンデス：「${st.words[i]}」は味方でした（${st.found}/15）。`);
+        if(st.found>=15){st.winner="win";st.log.unshift("15枚すべて発見。勝利です！");}
+      }else{
+        st.winner="lose";
+        st.log.unshift(`サドンデス：「${st.words[i]}」は味方ではありませんでした。敗北です。`);
+      }
+    }
+  }
+  if(action.type==="pass"){
+    if(st.phase!=="guess" || actor===st.clueBy) return st;
+    st.log.unshift(`プレイヤー${sideName(actor)}が回答を終えました。`);
+    endTurn(st);
+  }
+  return st;
+}
+function endTurn(st){
+  st.turnsLeft--;
+  st.clue=null;
+  if(st.turnsLeft<=0){
+    st.phase="sudden";
+    st.log.unshift("9ターン終了。ここからはヒントなしのサドンデスです。残りの味方をすべて当ててください（外すと敗北）。");
+  }else{
+    st.clueBy=1-st.clueBy;
+    st.phase="clue";
+    st.log.unshift(`次はプレイヤー${sideName(st.clueBy)}がヒントを出します（残り${st.turnsLeft}ターン）。`);
+  }
+}
+
+function dispatch(action){
+  if(mode==="guest"){
+    if(conn && conn.open) conn.send({type:"action",action});
+    return;
+  }
+  state=applyAction(state,mySide,action);
+  render();
+  if(mode==="host" && conn && conn.open) conn.send({type:"state",state});
+}
+
+function render(){
+  if(!state) return;
+  $("gamePanel").classList.remove("hidden");
+  const myTurnClue = state.phase==="clue" && state.clueBy===mySide;
+  const myTurnGuess = state.phase==="guess" && state.clueBy!==mySide;
+  let head="";
+  if(state.winner==="win") head="🎉 勝利！ 味方15枚をすべて見つけました。";
+  else if(state.winner==="lose") head="💀 敗北… 新しい盤面で再挑戦できます。";
+  else if(state.phase==="clue") head=`残り${state.turnsLeft}ターン / 発見 ${state.found}/15。プレイヤー${sideName(state.clueBy)}がヒントを出す番です${myTurnClue?"（あなた）":""}。`;
+  else if(state.phase==="guess") head=`ヒント：「${state.clue.word}」 ${state.clue.num}（プレイヤー${sideName(state.clue.by)}）/ 発見 ${state.found}/15。${myTurnGuess?"カードを選んで回答してください。":"相手の回答を待っています。"}`;
+  else if(state.phase==="sudden") head=`サドンデス：ヒントなしで残り${15-state.found}枚を当ててください。外すと敗北です。`;
+  $("status").textContent=`あなたはプレイヤー${sideName(mySide)}面です。`+head;
+  $("clueArea").style.display=myTurnClue?"flex":"none";
+  $("passBtn").disabled=!myTurnGuess;
+  $("switchBtn").classList.toggle("hidden",mode!=="solo");
+
+  const board=$("board"); board.innerHTML="";
+  state.words.forEach((w,i)=>{
+    const b=document.createElement("button");
+    b.className="tile"+(state.revealed[i]?` revealed-${state.revealed[i]}`:"");
+    const canGuess=!state.revealed[i] && !state.winner && (myTurnGuess || state.phase==="sudden");
+    b.disabled=!canGuess;
+    b.innerHTML=`<span class="key ${keyOf(state,mySide)[i]}" title="あなたの面のキー"></span>${w}`;
+    b.onclick=()=>dispatch({type:"guess",index:i});
+    board.appendChild(b);
+  });
+  $("log").innerHTML=state.log.map(x=>`<div>${x.replace(/</g,"&lt;")}</div>`).join("");
+}
+
+function startSolo(){
+  mode="solo"; mySide=0;
+  state=makeGame("solo-"+Date.now());
+  $("lobbyMsg").textContent="1台テスト中です。ヒントを出したら「操作する面を切り替え」で相手側に回してください。";
+  render();
+}
+function roomCode(){
+  const chars="ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  return Array.from({length:6},()=>chars[Math.floor(Math.random()*chars.length)]).join("");
+}
+function startHost(){
+  if(typeof Peer==="undefined"){$("lobbyMsg").textContent="PeerJSを読み込めませんでした。ネット接続を確認してください（1台テストは使えます）。";return;}
+  mode="host"; mySide=0;
+  const code=roomCode();
+  state=makeGame("room-"+code);
+  peer=new Peer("koik-duet-"+code);
+  $("lobbyMsg").innerHTML=`部屋コード：<span class="code">${code}</span><br>相手にこのコードを伝えて、同じページを開いてもらってください。接続を待っています…`;
+  peer.on("open",()=>render());
+  peer.on("connection",c=>{
+    conn=c;
+    c.on("open",()=>{
+      $("lobbyMsg").textContent="相手が接続しました。ゲーム開始です。";
+      c.send({type:"state",state});
+      render();
+    });
+    c.on("data",msg=>{
+      if(msg && msg.type==="action"){
+        state=applyAction(state,1,msg.action);
+        render();
+        if(conn && conn.open) conn.send({type:"state",state});
+      }
+    });
+    c.on("close",()=>{$("lobbyMsg").textContent="相手との接続が切れました。盤面はこの画面に残っています。";});
+  });
+  peer.on("error",e=>{$("lobbyMsg").textContent="接続エラー："+e.type+"。コードを作り直すか、時間をおいて試してください。";});
+  render();
+}
+function startGuest(){
+  if(typeof Peer==="undefined"){$("lobbyMsg").textContent="PeerJSを読み込めませんでした。ネット接続を確認してください（1台テストは使えます）。";return;}
+  const code=$("joinCode").value.trim().toUpperCase();
+  if(code.length!==6){$("lobbyMsg").textContent="部屋コード6文字を入力してください。";return;}
+  mode="guest"; mySide=1;
+  peer=new Peer();
+  $("lobbyMsg").textContent="接続しています…";
+  peer.on("open",()=>{
+    conn=peer.connect("koik-duet-"+code,{reliable:true});
+    conn.on("open",()=>{$("lobbyMsg").textContent="接続しました。あなたはプレイヤーB面です。";});
+    conn.on("data",msg=>{
+      if(msg && msg.type==="state"){state=msg.state;render();}
+    });
+    conn.on("close",()=>{$("lobbyMsg").textContent="ホストとの接続が切れました。";});
+    conn.on("error",e=>{$("lobbyMsg").textContent="接続エラー："+e.type;});
+  });
+  peer.on("error",e=>{$("lobbyMsg").textContent="接続エラー："+e.type+"。コードと、ホストが部屋を開いているか確認してください。";});
+}
+
+$("soloBtn").onclick=startSolo;
+$("hostBtn").onclick=startHost;
+$("joinBtn").onclick=startGuest;
+$("clueBtn").onclick=()=>{
+  const word=$("clueWord").value.trim();
+  if(!word) return;
+  dispatch({type:"clue",word,num:$("clueNum").value});
+  $("clueWord").value="";
+};
+$("passBtn").onclick=()=>dispatch({type:"pass"});
+$("switchBtn").onclick=()=>{mySide=1-mySide;render();};
+$("newBtn").onclick=()=>{
+  if(mode==="guest"){$("lobbyMsg").textContent="新しい盤面はホスト側で作ってください。";return;}
+  state=makeGame((mode==="host"?"room-new-":"solo-")+Date.now());
+  render();
+  if(mode==="host" && conn && conn.open) conn.send({type:"state",state});
+};
+</script>
+</body>
+</html>

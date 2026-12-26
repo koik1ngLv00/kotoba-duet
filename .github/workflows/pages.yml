@@ -32,7 +32,7 @@ jobs:
       - name: 公開用ファイルだけを集める
         run: |
           mkdir -p _site
-          cp index.html styles.css _site/
+          cp index.html play.html styles.css _site/
           cp -r js dist _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ことばデュエット（仮） Phase 0.1 通信プロトタイプ</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<main class="wrap">
+  <h1>ことばデュエット（仮）</h1>
+  <p class="sub">Phase 0.1: オンライン通信プロトタイプ（ゲーム本体はまだありません）<br>
+  自前サーバーなし / WebRTC + PeerJS Cloud（接続の仲介のみ）</p>
+
+  <section class="panel" id="lobbyPanel">
+    <h2>部屋を作る（ホスト）</h2>
+    <div class="row">
+      <button id="createBtn" class="primary">新しい部屋を作る</button>
+      <button id="resumeBtn" class="hidden">前回の部屋を復旧する</button>
+    </div>
+
+    <h2>部屋に参加する（ゲスト）</h2>
+    <form id="joinForm">
+      <div class="row">
+        <input id="roomInput" placeholder="Room ID" autocomplete="off" autocapitalize="characters" maxlength="8">
+        <input id="tokenInput" placeholder="Room Token" autocomplete="off" autocapitalize="characters" maxlength="20">
+        <button type="submit" class="primary">参加する</button>
+      </div>
+    </form>
+    <div class="row">
+      <button id="rejoinBtn" class="hidden">前回の部屋へ再参加する</button>
+    </div>
+    <p class="hint">招待リンクを開いた場合は Room ID と Room Token が自動で入力されます。</p>
+  </section>
+
+  <section class="panel hidden" id="roomPanel">
+    <div class="statusline">
+      <span id="statusBadge" class="badge">-</span>
+      <span id="statusText"></span>
+    </div>
+    <dl class="meta">
+      <div><dt>役割</dt><dd id="metaRole">-</dd></div>
+      <div><dt>Room ID</dt><dd id="metaRoom">-</dd></div>
+      <div><dt>Game ID</dt><dd id="metaGame">-</dd></div>
+      <div><dt>Seed 指紋</dt><dd id="metaSeed">-</dd></div>
+      <div><dt>Revision</dt><dd id="metaRevision">-</dd></div>
+      <div><dt>往復遅延</dt><dd id="metaRtt">-</dd></div>
+    </dl>
+
+    <div id="inviteArea" class="hidden">
+      <label for="inviteLink">招待リンク（相手に送る）</label>
+      <div class="row">
+        <input id="inviteLink" readonly>
+        <button id="copyBtn" class="primary">コピー</button>
+      </div>
+      <p class="hint">リンクには参加用の秘密（Room Token）が含まれます。相手以外に共有しないでください。</p>
+    </div>
+
+    <div class="counterBox">
+      <div>共有カウンター（ホスト権威・リビジョン管理の確認用）</div>
+      <div class="counterValue" id="counterValue">0</div>
+      <button id="incrementBtn" class="primary">+1 する</button>
+    </div>
+
+    <h2>メッセージ送受信テスト</h2>
+    <div id="chatLog" class="chatLog" aria-live="polite"></div>
+    <form id="chatForm" class="row">
+      <input id="chatInput" placeholder="メッセージを入力" maxlength="500" autocomplete="off">
+      <button type="submit" class="primary">送信</button>
+    </form>
+
+    <div class="row controls">
+      <button id="newGameBtn" class="hidden">新しいゲーム（リマッチ相当）</button>
+      <button id="resetGuestBtn" class="hidden">ゲスト枠をリセット</button>
+      <button id="leaveBtn" class="danger">退出する</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>通信ログ</h2>
+    <div id="eventLog" class="eventLog"></div>
+  </section>
+
+  <p class="hint" id="versionLine"></p>
+</main>
+
+<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

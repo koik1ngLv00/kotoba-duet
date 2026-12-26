@@ -1,0 +1,16 @@
+// アプリ全体の定数。バージョンはここだけを正とする。
+export const APP_NAME = "ことばデュエット（仮）";
+export const APP_VERSION = "0.1.1-phase0.1";
+export const PROTOCOL_VERSION = 2;
+
+// PeerJS Cloud 上で他アプリと衝突しないための名前空間。
+// Room ID そのものは公開情報であり、秘密は Room Token 側に持つ。
+export const PEER_ID_PREFIX = "kotoba-duet-v1-";
+
+export const HEARTBEAT_INTERVAL_MS = 5000;
+export const STALE_AFTER_MS = 15000;
+export const HANDSHAKE_TIMEOUT_MS = 10000;
+export const HOST_REGISTER_TIMEOUT_MS = 15000;
+export const WELCOME_TIMEOUT_MS = 10000;
+export const MAX_CHAT_LENGTH = 500;
+export const MAX_LOG_ENTRIES = 100;

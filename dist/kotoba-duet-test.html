@@ -1,0 +1,1757 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ことばデュエット（仮） Phase 0.1 通信プロトタイプ</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  background: #101820;
+  color: #eef3f7;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.wrap { max-width: 760px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 24px; margin: 8px 0 4px; }
+h2 { font-size: 16px; margin: 18px 0 8px; }
+.sub { color: #b8c6d2; font-size: 14px; line-height: 1.6; }
+.hint { color: #8fa5b5; font-size: 13px; line-height: 1.6; }
+.panel {
+  background: #1b2733;
+  border: 1px solid #2c3d4d;
+  border-radius: 14px;
+  padding: 16px;
+  margin: 14px 0;
+}
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+button {
+  background: #33475c;
+  color: #fff;
+  border: 0;
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 15px;
+  cursor: pointer;
+  min-height: 44px;
+}
+button.primary { background: #2e9e62; }
+button.danger { background: #8c3a3a; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+input {
+  background: #0d151d;
+  color: #fff;
+  border: 1px solid #3a4f63;
+  border-radius: 10px;
+  padding: 12px;
+  font-size: 16px; /* iOS Safari の自動ズーム防止 */
+  min-height: 44px;
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.hidden { display: none !important; }
+.statusline { display: flex; gap: 10px; align-items: center; font-size: 16px; }
+.badge {
+  background: #33475c;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.badge.ok { background: #2e9e62; }
+.badge.warn { background: #b07d2b; }
+.badge.error { background: #b03a3a; }
+.meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+.meta div { background: #141f29; border-radius: 10px; padding: 8px 12px; }
+.meta dt { color: #8fa5b5; font-size: 12px; }
+.meta dd { margin: 2px 0 0; font-size: 15px; font-weight: 700; word-break: break-all; }
+.counterBox {
+  text-align: center;
+  background: #141f29;
+  border-radius: 12px;
+  padding: 14px;
+  margin: 14px 0;
+  font-size: 14px;
+  color: #b8c6d2;
+}
+.counterValue { font-size: 44px; font-weight: 800; color: #fff; margin: 4px 0 8px; }
+.chatLog, .eventLog {
+  background: #0d151d;
+  border-radius: 10px;
+  padding: 10px 12px;
+  max-height: 240px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.chatLog .mine { color: #7fd6a8; }
+.chatLog .theirs { color: #9ec7e8; }
+.eventLog { color: #b8c6d2; font-size: 13px; }
+.eventLog .error { color: #f0a3a3; }
+.controls { margin-top: 16px; }
+label { font-size: 14px; color: #b8c6d2; }
+
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>ことばデュエット（仮）</h1>
+  <p class="sub">Phase 0.1: オンライン通信プロトタイプ（ゲーム本体はまだありません）<br>
+  自前サーバーなし / WebRTC + PeerJS Cloud（接続の仲介のみ）</p>
+
+  <section class="panel" id="lobbyPanel">
+    <h2>部屋を作る（ホスト）</h2>
+    <div class="row">
+      <button id="createBtn" class="primary">新しい部屋を作る</button>
+      <button id="resumeBtn" class="hidden">前回の部屋を復旧する</button>
+    </div>
+
+    <h2>部屋に参加する（ゲスト）</h2>
+    <form id="joinForm">
+      <div class="row">
+        <input id="roomInput" placeholder="Room ID" autocomplete="off" autocapitalize="characters" maxlength="8">
+        <input id="tokenInput" placeholder="Room Token" autocomplete="off" autocapitalize="characters" maxlength="20">
+        <button type="submit" class="primary">参加する</button>
+      </div>
+    </form>
+    <div class="row">
+      <button id="rejoinBtn" class="hidden">前回の部屋へ再参加する</button>
+    </div>
+    <p class="hint">招待リンクを開いた場合は Room ID と Room Token が自動で入力されます。</p>
+  </section>
+
+  <section class="panel hidden" id="roomPanel">
+    <div class="statusline">
+      <span id="statusBadge" class="badge">-</span>
+      <span id="statusText"></span>
+    </div>
+    <dl class="meta">
+      <div><dt>役割</dt><dd id="metaRole">-</dd></div>
+      <div><dt>Room ID</dt><dd id="metaRoom">-</dd></div>
+      <div><dt>Game ID</dt><dd id="metaGame">-</dd></div>
+      <div><dt>Seed 指紋</dt><dd id="metaSeed">-</dd></div>
+      <div><dt>Revision</dt><dd id="metaRevision">-</dd></div>
+      <div><dt>往復遅延</dt><dd id="metaRtt">-</dd></div>
+    </dl>
+
+    <div id="inviteArea" class="hidden">
+      <label for="inviteLink">招待リンク（相手に送る）</label>
+      <div class="row">
+        <input id="inviteLink" readonly>
+        <button id="copyBtn" class="primary">コピー</button>
+      </div>
+      <p class="hint">リンクには参加用の秘密（Room Token）が含まれます。相手以外に共有しないでください。</p>
+    </div>
+
+    <div class="counterBox">
+      <div>共有カウンター（ホスト権威・リビジョン管理の確認用）</div>
+      <div class="counterValue" id="counterValue">0</div>
+      <button id="incrementBtn" class="primary">+1 する</button>
+    </div>
+
+    <h2>メッセージ送受信テスト</h2>
+    <div id="chatLog" class="chatLog" aria-live="polite"></div>
+    <form id="chatForm" class="row">
+      <input id="chatInput" placeholder="メッセージを入力" maxlength="500" autocomplete="off">
+      <button type="submit" class="primary">送信</button>
+    </form>
+
+    <div class="row controls">
+      <button id="newGameBtn" class="hidden">新しいゲーム（リマッチ相当）</button>
+      <button id="resetGuestBtn" class="hidden">ゲスト枠をリセット</button>
+      <button id="leaveBtn" class="danger">退出する</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>通信ログ</h2>
+    <div id="eventLog" class="eventLog"></div>
+  </section>
+
+  <p class="hint" id="versionLine"></p>
+</main>
+
+<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<script type="module">
+// ===== js/config.js =====
+// アプリ全体の定数。バージョンはここだけを正とする。
+const APP_NAME = "ことばデュエット（仮）";
+const APP_VERSION = "0.1.1-phase0.1";
+const PROTOCOL_VERSION = 2;
+
+// PeerJS Cloud 上で他アプリと衝突しないための名前空間。
+// Room ID そのものは公開情報であり、秘密は Room Token 側に持つ。
+const PEER_ID_PREFIX = "kotoba-duet-v1-";
+
+const HEARTBEAT_INTERVAL_MS = 5000;
+const STALE_AFTER_MS = 15000;
+const HANDSHAKE_TIMEOUT_MS = 10000;
+const HOST_REGISTER_TIMEOUT_MS = 15000;
+const WELCOME_TIMEOUT_MS = 10000;
+const MAX_CHAT_LENGTH = 500;
+const MAX_LOG_ENTRIES = 100;
+
+// ===== js/ids.js =====
+// ID 生成。Room ID / Room Token / Game Seed / Game ID / Client ID は
+// すべて別物として生成し、用途を混ぜない。
+
+// 紛らわしい文字 (0/O, 1/I/L) を除いた英数字
+const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+function randomString(length) {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const b of bytes) out += ALPHABET[b % ALPHABET.length];
+  return out;
+}
+
+// 公開してよい部屋の識別子。PeerJS の Peer ID の一部になる。
+function newRoomId() {
+  return randomString(8);
+}
+
+// 部屋への参加を許可する秘密。招待リンクのフラグメント (#...) に載せる。
+// フラグメントはサーバーへ送信されない。
+function newRoomToken() {
+  return randomString(20);
+}
+
+// 1ゲーム（リマッチのたびに変わる）の識別子。
+function newGameId() {
+  return "g-" + randomString(10).toLowerCase();
+}
+
+// 盤面生成用シード。Phase 0 では生成して保持するだけで、相手には
+// フィンガープリントのみを共有する（将来、公開盤面同期方式と
+// シード方式のどちらを採るか決めるまで、シード自体は送らない）。
+function newGameSeed() {
+  return randomString(24);
+}
+
+// 初回認証時にホストがゲストへ発行する再接続専用トークン。
+// Client ID（識別子）とは別に、これが再接続の資格情報になる。
+function newReconnectToken() {
+  return randomString(24);
+}
+
+// 端末（ブラウザ）ごとの識別子。再接続時に「同じゲスト」だと
+// ホストが判定するために使う。
+function newClientId() {
+  return "c-" + randomString(12).toLowerCase();
+}
+
+function newMessageId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return "m-" + randomString(16).toLowerCase();
+}
+
+// シードの表示用フィンガープリント（暗号用途ではない）。
+function fingerprint(text) {
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h1 ^= text.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0");
+}
+
+function normalizeRoomId(value) {
+  return String(value || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function normalizeToken(value) {
+  return String(value || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+// ===== js/protocol.js =====
+// 通信プロトコル定義。通信方式（PeerJS 等）に依存しない純粋モジュール。
+//
+// すべてのメッセージは次の封筒（envelope）形式で送る:
+// {
+//   v:           プロトコルバージョン (number)
+//   appVersion:  送信側アプリバージョン (string)
+//   type:        メッセージ種別 (string)
+//   msgId:       重複防止用の一意ID (string)
+//   seq:         送信者ごとの連番 (number, 1始まり)
+//   roomId:      部屋ID (string)
+//   gameId:      ゲームID (string | null)
+//   revision:    ホストが付与する状態リビジョン (number | null)
+//   sentAt:      送信時刻 epoch ms (number)
+//   payload:     種別ごとの中身 (object)
+// }
+//
+// 受信側は封筒だけでなく、種別ごとの payload の形まで厳密に検証する。
+// 検証を通らないメッセージは処理せず破棄する。
+
+
+
+const MessageType = Object.freeze({
+  Hello: "hello", // guest -> host: 参加要求 {token, clientId, reconnectToken?}
+  Welcome: "welcome", // host -> guest: 参加許可 {snapshot, reconnectToken}
+  Reject: "reject", // host -> guest: 参加拒否 {reason}
+  Intent: "intent", // guest -> host: 操作意図 {kind, ...}（ホストが検証して適用）
+  IntentReject: "intent-reject", // host -> guest: 操作意図の拒否 {reason, gameId}
+  Snapshot: "snapshot", // host -> guest: 状態全体 {snapshot}
+  Ping: "ping", // 双方向: 生存確認 {t0}
+  Pong: "pong", // 双方向: ping への応答 {t0}
+  Bye: "bye", // 双方向: 明示的な退出 {}
+});
+
+const KNOWN_TYPES = new Set(Object.values(MessageType));
+
+const RejectReason = Object.freeze({
+  VersionMismatch: "version-mismatch",
+  InvalidToken: "invalid-token",
+  InvalidClientId: "invalid-client-id",
+  RoomFull: "room-full",
+  ReconnectTokenMismatch: "reconnect-token-mismatch",
+});
+
+const IntentRejectReason = Object.freeze({
+  StaleGame: "stale-game", // リマッチ前の古い Game ID への操作
+  InvalidIntent: "invalid-intent",
+});
+
+function createEnvelope({ type, seq, roomId, gameId = null, revision = null, payload = {} }) {
+  return {
+    v: PROTOCOL_VERSION,
+    appVersion: APP_VERSION,
+    type,
+    msgId: newMessageId(),
+    seq,
+    roomId,
+    gameId,
+    revision,
+    sentAt: Date.now(),
+    payload,
+  };
+}
+
+function isNonEmptyString(value, maxLength = 256) {
+  return typeof value === "string" && value.length > 0 && value.length <= maxLength;
+}
+
+function isNonNegativeInt(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+// スナップショットの形を検証する。問題があれば理由、なければ null。
+function validateSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return "snapshot-missing";
+  if (!isNonNegativeInt(snapshot.revision)) return "snapshot-revision";
+  if (!isNonNegativeInt(snapshot.counter)) return "snapshot-counter";
+  if (!isNonEmptyString(snapshot.gameId, 64)) return "snapshot-game-id";
+  if (!/^[0-9a-f]{8}$/.test(snapshot.seedFingerprint || "")) return "snapshot-seed-fingerprint";
+  if (!Array.isArray(snapshot.entries) || snapshot.entries.length > MAX_LOG_ENTRIES) {
+    return "snapshot-entries";
+  }
+  for (const entry of snapshot.entries) {
+    if (!entry || typeof entry !== "object") return "snapshot-entry";
+    if (!isNonNegativeInt(entry.revision)) return "snapshot-entry-revision";
+    if (entry.from !== "host" && entry.from !== "guest") return "snapshot-entry-from";
+    if (typeof entry.text !== "string" || entry.text.length > MAX_CHAT_LENGTH) {
+      return "snapshot-entry-text";
+    }
+    if (typeof entry.at !== "number" || !Number.isFinite(entry.at)) return "snapshot-entry-at";
+  }
+  return null;
+}
+
+// 種別ごとの payload 検証。問題があれば理由、なければ null。
+function validatePayload(type, payload) {
+  switch (type) {
+    case MessageType.Hello:
+      if (!isNonEmptyString(payload.token, 64)) return "hello-token";
+      if (!isNonEmptyString(payload.clientId, 64)) return "hello-client-id";
+      if (
+        payload.reconnectToken !== undefined &&
+        payload.reconnectToken !== null &&
+        !isNonEmptyString(payload.reconnectToken, 64)
+      ) {
+        return "hello-reconnect-token";
+      }
+      return null;
+    case MessageType.Welcome: {
+      const problem = validateSnapshot(payload.snapshot);
+      if (problem) return problem;
+      if (!isNonEmptyString(payload.reconnectToken, 64)) return "welcome-reconnect-token";
+      return null;
+    }
+    case MessageType.Reject:
+      if (!Object.values(RejectReason).includes(payload.reason)) return "reject-reason";
+      return null;
+    case MessageType.Intent:
+      if (payload.kind === "chat") {
+        if (typeof payload.text !== "string" || payload.text.length > MAX_CHAT_LENGTH) {
+          return "intent-chat-text";
+        }
+        return null;
+      }
+      if (payload.kind === "increment") return null;
+      return "intent-kind";
+    case MessageType.IntentReject:
+      if (!Object.values(IntentRejectReason).includes(payload.reason)) {
+        return "intent-reject-reason";
+      }
+      if (!isNonEmptyString(payload.gameId, 64)) return "intent-reject-game-id";
+      return null;
+    case MessageType.Snapshot:
+      return validateSnapshot(payload.snapshot);
+    case MessageType.Ping:
+    case MessageType.Pong:
+      if (typeof payload.t0 !== "number" || !Number.isFinite(payload.t0)) return "ping-t0";
+      return null;
+    case MessageType.Bye:
+      return null;
+    default:
+      return "unknown-type";
+  }
+}
+
+// 受信メッセージの検証。問題があれば理由文字列、なければ null を返す。
+function validateEnvelope(msg, expectedRoomId) {
+  if (!msg || typeof msg !== "object") return "not-an-object";
+  if (msg.v !== PROTOCOL_VERSION) return "protocol-version-mismatch";
+  if (!isNonEmptyString(msg.appVersion, 64)) return "invalid-app-version";
+  if (!KNOWN_TYPES.has(msg.type)) return "unknown-type";
+  if (!isNonEmptyString(msg.msgId, 128)) return "missing-msg-id";
+  if (!Number.isInteger(msg.seq) || msg.seq < 1) return "invalid-seq";
+  if (!isNonEmptyString(msg.roomId, 64)) return "invalid-room-id";
+  if (expectedRoomId && msg.roomId !== expectedRoomId) return "room-mismatch";
+  if (msg.gameId !== null && !isNonEmptyString(msg.gameId, 64)) return "invalid-game-id";
+  if (msg.revision !== null && !isNonNegativeInt(msg.revision)) return "invalid-revision";
+  if (typeof msg.sentAt !== "number" || !Number.isFinite(msg.sentAt)) return "invalid-sent-at";
+  if (!msg.payload || typeof msg.payload !== "object" || Array.isArray(msg.payload)) {
+    return "invalid-payload";
+  }
+  const payloadProblem = validatePayload(msg.type, msg.payload);
+  if (payloadProblem) return "invalid-payload:" + payloadProblem;
+  // スナップショット系は封筒の gameId / revision と中身が一致すること
+  if (msg.type === MessageType.Welcome || msg.type === MessageType.Snapshot) {
+    if (msg.gameId !== msg.payload.snapshot.gameId) return "game-id-mismatch";
+    if (msg.revision !== msg.payload.snapshot.revision) return "revision-mismatch";
+  }
+  return null;
+}
+
+// アプリバージョンの互換性判定（厳密化: Phase 0.1）。
+// プロトコルバージョンは封筒の v で完全一致を要求し、
+// アプリバージョンはメジャー.マイナーまで一致する場合のみ互換とみなす。
+// パッチ違い（0.1.0 と 0.1.1）は許容する。
+function isAppVersionCompatible(theirVersion) {
+  if (typeof theirVersion !== "string") return false;
+  const parse = (version) => {
+    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+    return match ? [Number(match[1]), Number(match[2])] : null;
+  };
+  const mine = parse(APP_VERSION);
+  const theirs = parse(theirVersion);
+  if (!mine || !theirs) return false;
+  return mine[0] === theirs[0] && mine[1] === theirs[1];
+}
+
+// msgId による重複排除。直近 N 件だけ覚える。
+class MessageDeduper {
+  constructor(capacity = 500) {
+    this.capacity = capacity;
+    this.seen = new Set();
+    this.queue = [];
+  }
+
+  // 初めて見る msgId なら true（処理してよい）、重複なら false。
+  accept(msgId) {
+    if (this.seen.has(msgId)) return false;
+    this.seen.add(msgId);
+    this.queue.push(msgId);
+    if (this.queue.length > this.capacity) {
+      const old = this.queue.shift();
+      this.seen.delete(old);
+    }
+    return true;
+  }
+}
+
+// ===== js/state.js =====
+// ホスト権威型の状態管理。通信にも UI にも依存しない純粋モジュール。
+// Phase 0 の状態は「共有カウンター」と「メッセージログ」だけだが、
+// 将来のゲーム状態も同じ形（ホストが適用 → revision++ → スナップショット配信）
+// で扱う。
+
+
+
+class HostState {
+  constructor() {
+    this.revision = 0;
+    this.counter = 0;
+    this.entries = []; // {revision, from: "host"|"guest", text, at}
+    this.gameId = newGameId();
+    this.gameSeed = newGameSeed();
+  }
+
+  // リマッチ相当: Game ID と Game Seed を作り直し、状態を初期化する。
+  // Room ID / Room Token は変わらない。
+  newGame() {
+    this.gameId = newGameId();
+    this.gameSeed = newGameSeed();
+    this.counter = 0;
+    this.entries = [];
+    this.revision += 1;
+    return this.snapshot();
+  }
+
+  // 操作意図を検証して適用する。成功したら新しいスナップショット、
+  // 失敗したら null を返す。
+  applyIntent(from, intent) {
+    if (!intent || typeof intent !== "object") return null;
+
+    if (intent.kind === "chat") {
+      const text = String(intent.text || "").trim().slice(0, MAX_CHAT_LENGTH);
+      if (!text) return null;
+      this.revision += 1;
+      this.entries.push({ revision: this.revision, from, text, at: Date.now() });
+      if (this.entries.length > MAX_LOG_ENTRIES) {
+        this.entries = this.entries.slice(-MAX_LOG_ENTRIES);
+      }
+      return this.snapshot();
+    }
+
+    if (intent.kind === "increment") {
+      this.revision += 1;
+      this.counter += 1;
+      return this.snapshot();
+    }
+
+    return null;
+  }
+
+  // ゲストへ送ってよい形。Game Seed 本体は含めず、
+  // フィンガープリントだけを含める。
+  snapshot() {
+    return {
+      revision: this.revision,
+      counter: this.counter,
+      entries: [...this.entries],
+      gameId: this.gameId,
+      seedFingerprint: fingerprint(this.gameSeed),
+    };
+  }
+
+  // ホスト側のページ再読み込み復旧用（sessionStorage 保存）。
+  // シード本体を含むので、外部へ送ってはいけない。
+  serializeForHost() {
+    return JSON.stringify({
+      revision: this.revision,
+      counter: this.counter,
+      entries: this.entries,
+      gameId: this.gameId,
+      gameSeed: this.gameSeed,
+    });
+  }
+
+  static restoreForHost(json) {
+    const data = JSON.parse(json);
+    const state = new HostState();
+    state.revision = data.revision ?? 0;
+    state.counter = data.counter ?? 0;
+    state.entries = Array.isArray(data.entries) ? data.entries : [];
+    state.gameId = data.gameId || state.gameId;
+    state.gameSeed = data.gameSeed || state.gameSeed;
+    return state;
+  }
+}
+
+// ===== js/transport-peerjs.js =====
+// PeerJS (WebRTC + PeerJS Cloud シグナリング) による通信実装。
+//
+// セッション層（session.js）はこのモジュールの公開インターフェースだけに
+// 依存する。将来 Trystero や手動シグナリング等へ移行する場合は、
+// 同じ形のモジュールに差し替える。
+//
+// インターフェース:
+//   new PeerJsTransport({ onStatus, onGuestConnection, onError })
+//   transport.host(roomId)  -> Promise<void>  部屋登録完了で解決
+//   transport.join(roomId)  -> Promise<Connection>  データチャネル開通で解決
+//   transport.close()
+// Connection:
+//   conn.id / conn.send(obj) / conn.close()
+//   conn.onMessage = (obj) => {} / conn.onClose = (reason) => {}
+
+
+const JOIN_TIMEOUT_MS = 20000;
+
+const ICE_SERVERS = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+function peerIdForRoom(roomId) {
+  return PEER_ID_PREFIX + roomId.toLowerCase();
+}
+
+class PeerJsConnection {
+  constructor(rawConn) {
+    this.raw = rawConn;
+    this.id = rawConn.peer;
+    this.onMessage = null;
+    this.onClose = null;
+    this.closed = false;
+
+    rawConn.on("data", (data) => {
+      if (this.onMessage) this.onMessage(data);
+    });
+    rawConn.on("close", () => this.#handleClose("closed"));
+    rawConn.on("error", (err) => this.#handleClose("error:" + (err?.type || "unknown")));
+    // ICE の切断も検知する（close イベントが来ない環境向け）
+    const pc = rawConn.peerConnection;
+    if (pc) {
+      pc.addEventListener("iceconnectionstatechange", () => {
+        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
+          this.#handleClose("ice-" + pc.iceConnectionState);
+        }
+      });
+    }
+  }
+
+  get open() {
+    return !this.closed && this.raw.open;
+  }
+
+  send(obj) {
+    if (!this.open) return false;
+    try {
+      this.raw.send(obj);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  close() {
+    try {
+      this.raw.close();
+    } catch {
+      /* ignore */
+    }
+    this.#handleClose("local-close");
+  }
+
+  #handleClose(reason) {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.onClose) this.onClose(reason);
+  }
+}
+
+class PeerJsTransport {
+  constructor({ onStatus = () => {}, onGuestConnection = () => {}, onError = () => {} } = {}) {
+    this.onStatus = onStatus;
+    this.onGuestConnection = onGuestConnection;
+    this.onError = onError;
+    this.peer = null;
+  }
+
+  #createPeer(id) {
+    if (typeof window === "undefined" || typeof window.Peer !== "function") {
+      throw new Error("PeerJS が読み込まれていません（ネットワーク接続を確認してください）");
+    }
+    const peer = id
+      ? new window.Peer(id, { config: { iceServers: ICE_SERVERS } })
+      : new window.Peer({ config: { iceServers: ICE_SERVERS } });
+
+    peer.on("disconnected", () => {
+      // シグナリングサーバーとの接続が切れた。確立済みの
+      // データチャネルは生きている場合がある。再登録を試みる。
+      this.onStatus("signaling-disconnected");
+      try {
+        peer.reconnect();
+      } catch {
+        /* ignore */
+      }
+    });
+    peer.on("close", () => this.onStatus("signaling-closed"));
+    return peer;
+  }
+
+  // ホストとして部屋を登録する。Room ID が使用中なら
+  // { type: "unavailable-id" } で reject する。
+  host(roomId, timeoutMs = HOST_REGISTER_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      const peer = this.#createPeer(peerIdForRoom(roomId));
+      this.peer = peer;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { peer.destroy(); } catch { /* ignore */ }
+          if (this.peer === peer) this.peer = null;
+          reject(Object.assign(new Error("ホスト登録タイムアウト"), { type: "timeout" }));
+        }
+      }, timeoutMs);
+
+      peer.on("open", () => {
+        clearTimeout(timer);
+        this.onStatus("host-registered");
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      });
+      peer.on("connection", (rawConn) => {
+        const conn = new PeerJsConnection(rawConn);
+        if (rawConn.open) {
+          this.onGuestConnection(conn);
+        } else {
+          rawConn.on("open", () => this.onGuestConnection(conn));
+        }
+      });
+      peer.on("error", (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          this.onError(err);
+        }
+      });
+    });
+  }
+
+  // ゲストとして部屋へ接続する。データチャネル開通で解決する。
+  join(roomId, timeoutMs = JOIN_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      const peer = this.#createPeer(null);
+      this.peer = peer;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(Object.assign(new Error("接続タイムアウト"), { type: "timeout" }));
+        }
+      }, timeoutMs);
+
+      peer.on("open", () => {
+        this.onStatus("guest-registered");
+        const rawConn = peer.connect(peerIdForRoom(roomId), { reliable: true });
+        const conn = new PeerJsConnection(rawConn);
+        rawConn.on("open", () => {
+          clearTimeout(timer);
+          if (!settled) {
+            settled = true;
+            resolve(conn);
+          }
+        });
+      });
+      peer.on("error", (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          this.onError(err);
+        }
+      });
+    });
+  }
+
+  close() {
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        /* ignore */
+      }
+      this.peer = null;
+    }
+  }
+}
+
+// PeerJS のエラー種別を日本語の説明に変換する。
+function describeTransportError(err) {
+  const type = err?.type || "";
+  switch (type) {
+    case "peer-unavailable":
+      return "部屋が見つかりません。ホストが部屋を開いているか、Room ID が正しいか確認してください。";
+    case "unavailable-id":
+      return "この Room ID は使用中です。少し待ってから再試行するか、新しい部屋を作ってください。";
+    case "network":
+    case "server-error":
+    case "socket-error":
+    case "socket-closed":
+      return "シグナリングサーバー（PeerJS Cloud）に接続できません。ネットワークを確認してください。";
+    case "browser-incompatible":
+      return "このブラウザは WebRTC に対応していません。";
+    case "ssl-unavailable":
+      return "HTTPS で開く必要があります。";
+    case "timeout":
+      return "接続がタイムアウトしました。相手のネットワーク環境（NAT）によっては直接接続できない場合があります。";
+    default:
+      return "通信エラー: " + (err?.message || type || "不明");
+  }
+}
+
+// ===== js/session.js =====
+// セッション層: 役割（ホスト/ゲスト）、参加許可、再接続、
+// ハートビート、ホスト権威型の状態同期を担う。
+// UI（DOM）にも通信方式（PeerJS）にも直接依存しない。
+
+
+
+
+
+
+const CLIENT_ID_KEY = "kotoba-duet:client-id";
+const HOST_SESSION_KEY = "kotoba-duet:host-session";
+const GUEST_SESSION_KEY = "kotoba-duet:guest-session";
+const MAX_RECONNECT_ATTEMPTS = 12;
+const MAX_PENDING_GUEST_CONNECTIONS = 4;
+
+function storageGet(storage, key) {
+  try {
+    return storage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+function storageSet(storage, key, value) {
+  try {
+    storage?.setItem(key, value);
+  } catch {
+    /* ignore */
+  }
+}
+function storageRemove(storage, key) {
+  try {
+    storage?.removeItem(key);
+  } catch {
+    /* ignore */
+  }
+}
+
+class Session {
+  constructor({
+    onUpdate = () => {},
+    onLog = () => {},
+    transportFactory = null,
+    storage = null,
+    timeouts = {},
+  } = {}) {
+    this.onUpdate = onUpdate;
+    this.onLog = onLog;
+    // 通信方式の差し替え口。既定は PeerJS 実装。
+    this.transportFactory =
+      transportFactory || ((handlers) => new PeerJsTransport(handlers));
+    // 保存領域はプレイヤー（端末）ごとに独立させる。既定はブラウザの
+    // localStorage / sessionStorage。テストでは端末ごとに注入する。
+    this.localStorage = storage?.local ?? globalThis.localStorage;
+    this.sessionStorage = storage?.session ?? globalThis.sessionStorage;
+    this.timeouts = {
+      handshakeMs: timeouts.handshakeMs ?? HANDSHAKE_TIMEOUT_MS,
+      welcomeMs: timeouts.welcomeMs ?? WELCOME_TIMEOUT_MS,
+      hostRegisterMs: timeouts.hostRegisterMs ?? HOST_REGISTER_TIMEOUT_MS,
+    };
+    // 非同期処理の競合防止: 退出・再接続・新規開始のたびに世代を進め、
+    // 古い世代の非同期完了は結果を捨てる。
+    this.generation = 0;
+
+    this.role = null; // "host" | "guest"
+    this.phase = "idle";
+    this.roomId = null;
+    this.token = null;
+    this.snapshot = null; // ホスト権威状態の最新スナップショット
+    this.rttMs = null;
+    this.lastSeenAt = null;
+    this.reconnectAttempt = 0;
+    this.errorMessage = null;
+
+    this.clientId = storageGet(this.localStorage, CLIENT_ID_KEY) || newClientId();
+    storageSet(this.localStorage, CLIENT_ID_KEY, this.clientId);
+
+    this.transport = null;
+    this.conn = null; // 相手との Connection
+    this.seq = 0;
+    this.deduper = new MessageDeduper();
+    this.lastPeerSeq = 0;
+    this.heartbeatTimer = null;
+    this.watchdogTimer = null;
+    this.reconnectTimer = null;
+    this.intentionalLeave = false;
+    this.rejected = false;
+
+    // ホスト専用
+    this.hostState = null;
+    this.guestClientId = null;
+    this.guestReconnectToken = null; // ゲストへ発行した再接続トークン
+    this.pendingGuestConns = new Set();
+    // ゲスト専用
+    this.reconnectToken = null; // ホストから受け取った再接続トークン
+    this.welcomeTimer = null;
+  }
+
+  // ---------- 公開 API ----------
+
+  hasSavedHostSession() {
+    return !!storageGet(this.sessionStorage, HOST_SESSION_KEY);
+  }
+
+  savedGuestSession() {
+    try {
+      const raw = storageGet(this.sessionStorage, GUEST_SESSION_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async createRoom({ resume = false } = {}) {
+    const generation = this.#reset("host");
+    if (resume) {
+      const saved = JSON.parse(storageGet(this.sessionStorage, HOST_SESSION_KEY));
+      this.roomId = saved.roomId;
+      this.token = saved.token;
+      this.guestClientId = saved.guestClientId || null;
+      this.guestReconnectToken = saved.guestReconnectToken || null;
+      this.hostState = HostState.restoreForHost(saved.state);
+      this.log("保存された部屋を復旧します: " + this.roomId);
+    } else {
+      this.roomId = newRoomId();
+      this.token = newRoomToken();
+      this.hostState = new HostState();
+    }
+    this.snapshot = this.hostState.snapshot();
+    this.phase = "host-registering";
+    this.emit();
+
+    this.transport = this.transportFactory({
+      onStatus: (s) => this.log("通信状態: " + s),
+      onGuestConnection: (conn) => this.#handleGuestConnection(conn),
+      onError: (err) => this.log("通信エラー: " + describeTransportError(err), "error"),
+    });
+
+    // 再読み込み直後は旧登録が残っている場合があるため数回リトライする
+    let lastErr = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await this.transport.host(this.roomId, this.timeouts.hostRegisterMs);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err?.type !== "unavailable-id") break;
+        this.log("Room ID の解放待ち… (" + (attempt + 1) + "/5)");
+        await new Promise((r) => setTimeout(r, 2000));
+        if (generation !== this.generation) return; // 退出・再開始済み
+      }
+    }
+    if (generation !== this.generation) {
+      // 登録待ちの間に退出していた。登録済みの部屋を残さない。
+      this.transport?.close();
+      return;
+    }
+    if (lastErr) {
+      this.phase = "error";
+      this.errorMessage = describeTransportError(lastErr);
+      this.emit();
+      throw lastErr;
+    }
+
+    this.phase = "host-waiting";
+    this.#saveHostSession();
+    this.log("部屋を作成しました: " + this.roomId);
+    this.emit();
+  }
+
+  async joinRoom(roomId, token) {
+    const generation = this.#reset("guest");
+    this.roomId = normalizeRoomId(roomId);
+    this.token = normalizeToken(token);
+    if (!this.roomId || !this.token) {
+      throw new Error("Room ID と Room Token の両方が必要です");
+    }
+    // 同じ部屋への再参加なら、保存済みの再接続トークンを引き継ぐ
+    const saved = this.savedGuestSession();
+    if (saved && saved.roomId === this.roomId && saved.token === this.token) {
+      this.reconnectToken = saved.reconnectToken || null;
+    }
+    this.#saveGuestSession();
+    await this.#connectAsGuest(generation);
+  }
+
+  #saveGuestSession() {
+    if (this.role !== "guest") return;
+    storageSet(
+      this.sessionStorage,
+      GUEST_SESSION_KEY,
+      JSON.stringify({
+        roomId: this.roomId,
+        token: this.token,
+        reconnectToken: this.reconnectToken,
+      })
+    );
+  }
+
+  sendChat(text) {
+    this.#sendIntent({ kind: "chat", text });
+  }
+
+  incrementCounter() {
+    this.#sendIntent({ kind: "increment" });
+  }
+
+  // ホスト専用: リマッチ（Game ID / Game Seed を更新）
+  newGame() {
+    if (this.role !== "host") return;
+    this.snapshot = this.hostState.newGame();
+    this.#saveHostSession();
+    this.#broadcastSnapshot();
+    this.log("新しいゲームを開始しました: " + this.snapshot.gameId);
+    this.emit();
+  }
+
+  // ホスト専用: ゲスト枠を空けて別の相手を受け入れる
+  resetGuestSlot() {
+    if (this.role !== "host") return;
+    if (this.conn) {
+      this.#send(this.conn, MessageType.Bye, {});
+      const conn = this.conn;
+      this.conn = null;
+      setTimeout(() => conn.close(), 200);
+    }
+    this.guestClientId = null;
+    this.guestReconnectToken = null;
+    // Room Token を更新し、古い招待リンクを無効化する
+    this.token = newRoomToken();
+    this.phase = "host-waiting";
+    this.#saveHostSession();
+    this.log("ゲスト枠をリセットし、Room Token を更新しました（古い招待リンクは無効です）");
+    this.emit();
+  }
+
+  leave() {
+    this.generation += 1; // 進行中の非同期処理を無効化
+    this.intentionalLeave = true;
+    this.#stopTimers();
+    if (this.conn?.open) this.#send(this.conn, MessageType.Bye, {});
+    this.conn?.close();
+    this.conn = null;
+    for (const pending of this.pendingGuestConns) pending.close();
+    this.pendingGuestConns.clear();
+    this.transport?.close();
+    this.transport = null;
+    if (this.role === "host") storageRemove(this.sessionStorage, HOST_SESSION_KEY);
+    if (this.role === "guest") storageRemove(this.sessionStorage, GUEST_SESSION_KEY);
+    // ロビーへ戻れるよう、部屋に関する状態をすべて初期化する
+    this.role = null;
+    this.roomId = null;
+    this.token = null;
+    this.snapshot = null;
+    this.hostState = null;
+    this.guestClientId = null;
+    this.guestReconnectToken = null;
+    this.reconnectToken = null;
+    this.rttMs = null;
+    this.phase = "closed";
+    this.log("退出しました");
+    this.emit();
+  }
+
+  // ページが閉じられた／再読み込みされた状態を再現する。
+  // 保存済みセッションは消さず、相手へ Bye も送らない。
+  dispose() {
+    this.generation += 1;
+    this.intentionalLeave = true;
+    this.#stopTimers();
+    this.conn?.close();
+    this.conn = null;
+    for (const pending of this.pendingGuestConns) pending.close();
+    this.pendingGuestConns.clear();
+    this.transport?.close();
+    this.transport = null;
+    this.phase = "closed";
+    this.emit();
+  }
+
+  view() {
+    return {
+      role: this.role,
+      phase: this.phase,
+      roomId: this.roomId,
+      token: this.role === "host" ? this.token : null,
+      snapshot: this.snapshot,
+      guestPresent: this.role === "host" ? !!this.conn?.open : null,
+      guestReserved: this.role === "host" ? !!this.guestClientId : null,
+      rttMs: this.rttMs,
+      lastSeenAt: this.lastSeenAt,
+      reconnectAttempt: this.reconnectAttempt,
+      errorMessage: this.errorMessage,
+    };
+  }
+
+  // ---------- 内部処理 ----------
+
+  #reset(role) {
+    this.generation += 1;
+    this.#stopTimers();
+    this.transport?.close();
+    for (const pending of this.pendingGuestConns) pending.close();
+    this.pendingGuestConns.clear();
+    this.role = role;
+    this.phase = "idle";
+    this.roomId = null;
+    this.token = null;
+    this.snapshot = null;
+    this.rttMs = null;
+    this.lastSeenAt = null;
+    this.reconnectAttempt = 0;
+    this.errorMessage = null;
+    this.conn = null;
+    this.seq = 0;
+    this.deduper = new MessageDeduper();
+    this.lastPeerSeq = 0;
+    this.intentionalLeave = false;
+    this.rejected = false;
+    this.hostState = null;
+    this.guestClientId = null;
+    this.guestReconnectToken = null;
+    this.reconnectToken = null;
+    return this.generation;
+  }
+
+  emit() {
+    this.onUpdate(this.view());
+  }
+
+  log(text, kind = "info") {
+    this.onLog(text, kind);
+  }
+
+  #send(conn, type, payload, revision = null) {
+    this.seq += 1;
+    const envelope = createEnvelope({
+      type,
+      seq: this.seq,
+      roomId: this.roomId,
+      gameId: this.snapshot?.gameId ?? null,
+      revision,
+      payload,
+    });
+    return conn.send(envelope);
+  }
+
+  // 受信封筒の共通検証。処理してよければ true。
+  #acceptIncoming(msg) {
+    const problem = validateEnvelope(msg, this.roomId);
+    if (problem) {
+      this.log("不正なメッセージを破棄: " + problem, "error");
+      return false;
+    }
+    if (!this.deduper.accept(msg.msgId)) {
+      this.log("重複メッセージを破棄: " + msg.type);
+      return false;
+    }
+    if (this.lastPeerSeq && msg.seq > this.lastPeerSeq + 1) {
+      this.log("メッセージの欠落の可能性: seq " + this.lastPeerSeq + " -> " + msg.seq, "error");
+    }
+    this.lastPeerSeq = Math.max(this.lastPeerSeq, msg.seq);
+    this.lastSeenAt = Date.now();
+    return true;
+  }
+
+  // ----- ホスト側 -----
+
+  #handleGuestConnection(conn) {
+    if (this.pendingGuestConns.size >= MAX_PENDING_GUEST_CONNECTIONS) {
+      this.log("認証待ち接続が多すぎるため拒否します", "error");
+      conn.close();
+      return;
+    }
+    this.pendingGuestConns.add(conn);
+    this.log("接続要求を受信（認証待ち）");
+    let authenticated = false;
+
+    const timer = setTimeout(() => {
+      if (!authenticated) {
+        this.log("認証タイムアウトのため接続を閉じます", "error");
+        conn.close();
+      }
+    }, this.timeouts.handshakeMs);
+
+    conn.onMessage = (msg) => {
+      if (!authenticated) {
+        if (!this.#acceptIncoming(msg) || msg.type !== MessageType.Hello) {
+          conn.close();
+          return;
+        }
+        const reason = this.#checkHello(msg);
+        if (reason) {
+          this.log("参加を拒否: " + reason, "error");
+          this.#send(conn, MessageType.Reject, { reason });
+          setTimeout(() => conn.close(), 300);
+          return;
+        }
+        authenticated = true;
+        clearTimeout(timer);
+        this.pendingGuestConns.delete(conn);
+        this.#acceptGuest(conn, msg.payload.clientId);
+        return;
+      }
+      this.#handleGuestMessage(conn, msg);
+    };
+
+    conn.onClose = (reason) => {
+      clearTimeout(timer);
+      this.pendingGuestConns.delete(conn);
+      if (this.conn === conn) {
+        this.conn = null;
+        this.phase = "host-waiting";
+        this.#stopHeartbeat();
+        this.log("ゲストが切断しました (" + reason + ")。同じゲストの再接続を待っています");
+        this.emit();
+      }
+    };
+  }
+
+  #checkHello(msg) {
+    if (!isAppVersionCompatible(msg.appVersion)) return RejectReason.VersionMismatch;
+    if (normalizeToken(msg.payload.token) !== this.token) return RejectReason.InvalidToken;
+    const clientId = msg.payload.clientId;
+    if (typeof clientId !== "string" || !clientId) return RejectReason.InvalidClientId;
+    // 3人目防止: ゲスト枠が埋まっていて、別クライアントなら拒否。
+    if (this.guestClientId && this.guestClientId !== clientId) return RejectReason.RoomFull;
+    // 再接続は Client ID だけでは許可しない。初回認証時に発行した
+    // 再接続トークンの一致を必須とし、なりすましを防ぐ。
+    if (this.guestClientId === clientId && this.guestReconnectToken) {
+      if (msg.payload.reconnectToken !== this.guestReconnectToken) {
+        return RejectReason.ReconnectTokenMismatch;
+      }
+    }
+    return null;
+  }
+
+  #acceptGuest(conn, clientId) {
+    const isReconnect = this.guestClientId === clientId;
+    if (this.conn && this.conn !== conn) {
+      const old = this.conn;
+      this.conn = conn; // 先に差し替え、旧接続の onClose で状態を戻さない
+      old.close();
+    } else {
+      this.conn = conn;
+    }
+    this.guestClientId = clientId;
+    if (!this.guestReconnectToken) {
+      this.guestReconnectToken = newReconnectToken();
+    }
+    this.phase = "host-connected";
+    this.lastSeenAt = Date.now();
+    this.snapshot = this.hostState.snapshot();
+    this.#send(
+      conn,
+      MessageType.Welcome,
+      { snapshot: this.snapshot, reconnectToken: this.guestReconnectToken },
+      this.snapshot.revision
+    );
+    this.#saveHostSession();
+    this.#startHeartbeat();
+    this.log(isReconnect ? "ゲストが再接続しました" : "ゲストが参加しました");
+    this.emit();
+  }
+
+  #handleGuestMessage(conn, msg) {
+    // 現在有効な接続以外（置き換えられた旧接続など）からの操作は拒否する
+    if (conn !== this.conn) {
+      this.log("有効でない接続からのメッセージを破棄: " + msg?.type, "error");
+      return;
+    }
+    if (!this.#acceptIncoming(msg)) return;
+    switch (msg.type) {
+      case MessageType.Intent: {
+        // リマッチ前の古い Game ID への操作は新しいゲームへ適用しない
+        if (msg.gameId !== this.hostState.gameId) {
+          this.log(
+            "古いゲームへの操作を拒否: " + msg.gameId + " (現在 " + this.hostState.gameId + ")",
+            "error"
+          );
+          this.#send(conn, MessageType.IntentReject, {
+            reason: IntentRejectReason.StaleGame,
+            gameId: this.hostState.gameId,
+          });
+          break;
+        }
+        const snapshot = this.hostState.applyIntent("guest", msg.payload);
+        if (snapshot) {
+          this.snapshot = snapshot;
+          this.#saveHostSession();
+          this.#broadcastSnapshot();
+          this.emit();
+        } else {
+          this.log("不正な操作意図を拒否", "error");
+          this.#send(conn, MessageType.IntentReject, {
+            reason: IntentRejectReason.InvalidIntent,
+            gameId: this.hostState.gameId,
+          });
+        }
+        break;
+      }
+      case MessageType.Ping:
+        this.#send(conn, MessageType.Pong, { t0: msg.payload.t0 });
+        break;
+      case MessageType.Pong:
+        this.rttMs = Date.now() - msg.payload.t0;
+        this.emit();
+        break;
+      case MessageType.Bye:
+        this.log("ゲストが退出しました。ゲスト枠を空けます");
+        this.guestClientId = null;
+        this.guestReconnectToken = null;
+        this.#saveHostSession();
+        conn.close();
+        break;
+      default:
+        this.log("想定外のメッセージ: " + msg.type, "error");
+    }
+  }
+
+  #broadcastSnapshot() {
+    if (this.conn?.open) {
+      this.#send(this.conn, MessageType.Snapshot, { snapshot: this.snapshot }, this.snapshot.revision);
+    }
+  }
+
+  #saveHostSession() {
+    if (this.role !== "host") return;
+    storageSet(
+      this.sessionStorage,
+      HOST_SESSION_KEY,
+      JSON.stringify({
+        roomId: this.roomId,
+        token: this.token,
+        guestClientId: this.guestClientId,
+        guestReconnectToken: this.guestReconnectToken,
+        state: this.hostState.serializeForHost(),
+      })
+    );
+  }
+
+  // ----- ゲスト側 -----
+
+  async #connectAsGuest(generation = this.generation) {
+    this.phase = this.reconnectAttempt > 0 ? "guest-reconnecting" : "guest-connecting";
+    this.emit();
+
+    this.transport?.close();
+    this.transport = this.transportFactory({
+      onStatus: (s) => this.log("通信状態: " + s),
+      onError: (err) => this.log("通信エラー: " + describeTransportError(err), "error"),
+    });
+
+    let conn;
+    try {
+      conn = await this.transport.join(this.roomId);
+    } catch (err) {
+      if (generation !== this.generation) return; // 退出・再開始済み
+      this.log("接続失敗: " + describeTransportError(err), "error");
+      this.#scheduleReconnect(generation);
+      return;
+    }
+    if (generation !== this.generation) {
+      // 接続待ちの間に退出していた。確立した接続を残さない。
+      conn.close();
+      return;
+    }
+
+    this.conn = conn;
+    conn.onMessage = (msg) => this.#handleHostMessage(conn, msg);
+    conn.onClose = (reason) => {
+      if (this.conn !== conn) return;
+      this.conn = null;
+      this.#stopHeartbeat();
+      this.#clearWelcomeTimer();
+      if (this.intentionalLeave || this.rejected) return;
+      if (generation !== this.generation) return;
+      this.log("ホストとの接続が切れました (" + reason + ")");
+      this.#scheduleReconnect(generation);
+    };
+
+    this.#send(conn, MessageType.Hello, {
+      token: this.token,
+      clientId: this.clientId,
+      reconnectToken: this.reconnectToken,
+    });
+    this.log("ホストへ参加要求を送信しました");
+
+    // Welcome 待機タイムアウト: 応答のないホストに張り付かない
+    this.#clearWelcomeTimer();
+    this.welcomeTimer = setTimeout(() => {
+      if (generation !== this.generation || this.conn !== conn) return;
+      if (this.phase === "guest-connected") return;
+      this.log("ホストからの応答がありません。再接続を試みます", "error");
+      conn.close(); // onClose 経由で再接続へ
+    }, this.timeouts.welcomeMs);
+  }
+
+  #clearWelcomeTimer() {
+    if (this.welcomeTimer) clearTimeout(this.welcomeTimer);
+    this.welcomeTimer = null;
+  }
+
+  #handleHostMessage(conn, msg) {
+    // 現在有効な接続以外からのメッセージは処理しない
+    if (conn !== this.conn) {
+      this.log("有効でない接続からのメッセージを破棄: " + msg?.type, "error");
+      return;
+    }
+    if (!this.#acceptIncoming(msg)) return;
+    switch (msg.type) {
+      case MessageType.Welcome: {
+        this.#clearWelcomeTimer();
+        if (!isAppVersionCompatible(msg.appVersion)) {
+          this.rejected = true;
+          this.phase = "error";
+          this.errorMessage =
+            "アプリのバージョンが相手と合いません。両者ともページを再読み込みしてください。";
+          this.log(this.errorMessage, "error");
+          this.emit();
+          break;
+        }
+        this.snapshot = msg.payload.snapshot;
+        // 再接続トークンを受け取り、次回以降の再接続に使う
+        this.reconnectToken = msg.payload.reconnectToken;
+        this.#saveGuestSession();
+        this.phase = "guest-connected";
+        this.reconnectAttempt = 0;
+        this.#startHeartbeat();
+        this.log("参加が許可されました（revision " + this.snapshot.revision + "）");
+        this.emit();
+        break;
+      }
+      case MessageType.Reject: {
+        this.#clearWelcomeTimer();
+        this.rejected = true;
+        const reasons = {
+          "invalid-token": "Room Token が違います。招待リンクを確認してください。",
+          "room-full": "この部屋には既に2人います（3人目は参加できません）。",
+          "version-mismatch": "アプリのバージョンが相手と合いません。両者ともページを再読み込みしてください。",
+          "reconnect-token-mismatch":
+            "再接続の資格情報が一致しません。ホストにゲスト枠のリセットと新しい招待リンクを依頼してください。",
+        };
+        this.phase = "error";
+        this.errorMessage = reasons[msg.payload.reason] || "参加が拒否されました: " + msg.payload.reason;
+        this.log(this.errorMessage, "error");
+        this.emit();
+        break;
+      }
+      case MessageType.IntentReject:
+        this.log(
+          msg.payload.reason === IntentRejectReason.StaleGame
+            ? "操作が拒否されました（ゲームが更新されています）。最新の盤面で操作してください"
+            : "操作が拒否されました",
+          "error"
+        );
+        break;
+      case MessageType.Snapshot: {
+        const incoming = msg.payload.snapshot;
+        if (this.snapshot && incoming.revision < this.snapshot.revision) {
+          this.log("古いスナップショットを破棄: revision " + incoming.revision);
+          return;
+        }
+        this.snapshot = incoming;
+        this.emit();
+        break;
+      }
+      case MessageType.Ping:
+        this.#send(conn, MessageType.Pong, { t0: msg.payload.t0 });
+        break;
+      case MessageType.Pong:
+        this.rttMs = Date.now() - msg.payload.t0;
+        this.emit();
+        break;
+      case MessageType.Bye:
+        this.#clearWelcomeTimer();
+        this.log("ホストが部屋を閉じました");
+        this.intentionalLeave = true; // 自動再接続しない
+        this.phase = "closed";
+        this.emit();
+        break;
+      default:
+        this.log("想定外のメッセージ: " + msg.type, "error");
+    }
+  }
+
+  #scheduleReconnect(generation = this.generation) {
+    if (this.intentionalLeave || this.rejected) return;
+    if (generation !== this.generation) return;
+    this.reconnectAttempt += 1;
+    if (this.reconnectAttempt > MAX_RECONNECT_ATTEMPTS) {
+      this.phase = "error";
+      this.errorMessage =
+        "再接続できませんでした。ホストが部屋を開いているか確認し、ページを再読み込みしてください。";
+      this.emit();
+      return;
+    }
+    const delay = Math.min(1000 * 2 ** (this.reconnectAttempt - 1), 15000);
+    this.phase = "guest-reconnecting";
+    this.log("再接続を試みます (" + this.reconnectAttempt + "回目, " + Math.round(delay / 1000) + "秒後)");
+    this.emit();
+    this.reconnectTimer = setTimeout(() => {
+      if (generation === this.generation) this.#connectAsGuest(generation);
+    }, delay);
+  }
+
+  // ----- 共通 -----
+
+  #sendIntent(intent) {
+    if (this.role === "host") {
+      const snapshot = this.hostState.applyIntent("host", intent);
+      if (snapshot) {
+        this.snapshot = snapshot;
+        this.#saveHostSession();
+        this.#broadcastSnapshot();
+        this.emit();
+      }
+      return;
+    }
+    if (this.role === "guest" && this.conn?.open) {
+      this.#send(this.conn, MessageType.Intent, intent);
+    } else {
+      this.log("未接続のため送信できません", "error");
+    }
+  }
+
+  #startHeartbeat() {
+    this.#stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.conn?.open) this.#send(this.conn, MessageType.Ping, { t0: Date.now() });
+    }, HEARTBEAT_INTERVAL_MS);
+    this.watchdogTimer = setInterval(() => {
+      if (!this.conn?.open || !this.lastSeenAt) return;
+      if (Date.now() - this.lastSeenAt > STALE_AFTER_MS) {
+        this.log("相手からの応答がありません。接続をリセットします", "error");
+        this.lastSeenAt = Date.now(); // 連発防止
+        this.conn.close(); // onClose 経由で再接続／待機へ遷移
+      }
+    }, 1000);
+  }
+
+  #stopHeartbeat() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.heartbeatTimer = null;
+    this.watchdogTimer = null;
+  }
+
+  #stopTimers() {
+    this.#stopHeartbeat();
+    this.#clearWelcomeTimer();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+  }
+}
+
+// ===== js/app.js =====
+// UI 層: DOM の描画と入力だけを担う。通信・状態管理は session.js へ委譲する。
+
+
+
+const $ = (id) => document.getElementById(id);
+
+const PHASE_LABELS = {
+  idle: ["待機中", ""],
+  "host-registering": ["部屋を登録中", "warn"],
+  "host-waiting": ["相手の参加待ち", "warn"],
+  "host-connected": ["接続中", "ok"],
+  "guest-connecting": ["接続中…", "warn"],
+  "guest-connected": ["接続中", "ok"],
+  "guest-reconnecting": ["再接続中…", "warn"],
+  error: ["エラー", "error"],
+  closed: ["退出済み", ""],
+};
+
+const session = new Session({
+  onUpdate: render,
+  onLog: addEventLog,
+});
+
+function addEventLog(text, kind) {
+  const line = document.createElement("div");
+  if (kind === "error") line.className = "error";
+  const time = new Date().toLocaleTimeString("ja-JP", { hour12: false });
+  line.textContent = `[${time}] ${text}`;
+  const log = $("eventLog");
+  log.appendChild(line);
+  log.scrollTop = log.scrollHeight;
+}
+
+function render(view) {
+  const inRoom = !!view.role && view.phase !== "idle" && view.phase !== "closed";
+  $("lobbyPanel").classList.toggle("hidden", inRoom);
+  $("roomPanel").classList.toggle("hidden", !inRoom);
+  if (!inRoom) return;
+
+  const [label, badgeClass] = PHASE_LABELS[view.phase] || [view.phase, ""];
+  const badge = $("statusBadge");
+  badge.textContent = label;
+  badge.className = "badge " + badgeClass;
+
+  let statusText = "";
+  if (view.phase === "host-waiting") {
+    statusText = view.guestReserved
+      ? "ゲストの再接続を待っています"
+      : "招待リンクを相手に送ってください";
+  } else if (view.phase === "guest-reconnecting") {
+    statusText = `再接続を試みています（${view.reconnectAttempt}回目）`;
+  } else if (view.phase === "error") {
+    statusText = view.errorMessage || "";
+  } else if (view.phase === "host-connected" || view.phase === "guest-connected") {
+    statusText = "相手とつながっています";
+  }
+  $("statusText").textContent = statusText;
+
+  $("metaRole").textContent = view.role === "host" ? "ホスト" : "ゲスト";
+  $("metaRoom").textContent = view.roomId || "-";
+  $("metaGame").textContent = view.snapshot?.gameId || "-";
+  $("metaSeed").textContent = view.snapshot?.seedFingerprint || "-";
+  $("metaRevision").textContent = view.snapshot ? String(view.snapshot.revision) : "-";
+  $("metaRtt").textContent = view.rttMs != null ? view.rttMs + " ms" : "-";
+  $("counterValue").textContent = view.snapshot ? String(view.snapshot.counter) : "0";
+
+  // 招待リンクはホストだけに表示する
+  const showInvite = view.role === "host" && view.token;
+  $("inviteArea").classList.toggle("hidden", !showInvite);
+  if (showInvite) {
+    const url = new URL(location.href);
+    url.hash = `room=${view.roomId}&token=${view.token}`;
+    $("inviteLink").value = url.toString();
+  }
+
+  $("newGameBtn").classList.toggle("hidden", view.role !== "host");
+  $("resetGuestBtn").classList.toggle("hidden", view.role !== "host");
+
+  const canSend =
+    view.role === "host" || view.phase === "guest-connected";
+  $("chatInput").disabled = !canSend;
+  $("incrementBtn").disabled = !canSend;
+
+  renderChat(view);
+}
+
+function renderChat(view) {
+  const log = $("chatLog");
+  log.replaceChildren();
+  const entries = view.snapshot?.entries || [];
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.textContent = "（まだメッセージはありません）";
+    log.appendChild(empty);
+    return;
+  }
+  for (const entry of entries) {
+    const line = document.createElement("div");
+    const mine =
+      (view.role === "host" && entry.from === "host") ||
+      (view.role === "guest" && entry.from === "guest");
+    line.className = mine ? "mine" : "theirs";
+    const who = entry.from === "host" ? "ホスト" : "ゲスト";
+    line.textContent = `${who}: ${entry.text}`;
+    log.appendChild(line);
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+// ---------- 入力イベント ----------
+
+$("createBtn").addEventListener("click", async () => {
+  try {
+    await session.createRoom();
+  } catch {
+    /* エラーはログと状態表示に出る */
+  }
+});
+
+$("resumeBtn").addEventListener("click", async () => {
+  try {
+    await session.createRoom({ resume: true });
+  } catch {
+    /* 同上 */
+  }
+});
+
+$("joinForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await session.joinRoom($("roomInput").value, $("tokenInput").value);
+  } catch (err) {
+    addEventLog(err.message, "error");
+  }
+});
+
+$("rejoinBtn").addEventListener("click", async () => {
+  const saved = session.savedGuestSession();
+  if (!saved) return;
+  try {
+    await session.joinRoom(saved.roomId, saved.token);
+  } catch (err) {
+    addEventLog(err.message, "error");
+  }
+});
+
+$("copyBtn").addEventListener("click", async () => {
+  const link = $("inviteLink").value;
+  try {
+    await navigator.clipboard.writeText(link);
+    addEventLog("招待リンクをコピーしました");
+  } catch {
+    $("inviteLink").select();
+    addEventLog("コピーできませんでした。リンクを選択したので手動でコピーしてください", "error");
+  }
+});
+
+$("chatForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const text = $("chatInput").value.trim();
+  if (!text) return;
+  session.sendChat(text);
+  $("chatInput").value = "";
+});
+
+$("incrementBtn").addEventListener("click", () => session.incrementCounter());
+$("newGameBtn").addEventListener("click", () => session.newGame());
+$("resetGuestBtn").addEventListener("click", () => session.resetGuestSlot());
+$("leaveBtn").addEventListener("click", () => {
+  session.leave();
+  location.hash = "";
+  initLobby();
+});
+
+// ---------- 初期化 ----------
+
+function initLobby() {
+  $("resumeBtn").classList.toggle("hidden", !session.hasSavedHostSession());
+  $("rejoinBtn").classList.toggle("hidden", !session.savedGuestSession());
+
+  // 招待リンク (#room=...&token=...) からの自動入力
+  const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const room = params.get("room");
+  const token = params.get("token");
+  if (room) $("roomInput").value = room;
+  if (token) $("tokenInput").value = token;
+  if (room && token) {
+    addEventLog("招待リンクを読み込みました。「参加する」を押してください");
+  }
+}
+
+$("versionLine").textContent =
+  `アプリバージョン ${APP_VERSION} / プロトコル v${PROTOCOL_VERSION}`;
+initLobby();
+addEventLog("Phase 0 通信プロトタイプを読み込みました");
+</script>
+</body>
+</html>
